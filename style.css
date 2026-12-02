@@ -3,3 +3,4 @@
 [hidden]{display:none!important}.authgate{min-height:100vh;display:grid;place-items:center;padding:24px;background:#edf0e8}.authcard{width:min(100%,420px);padding:30px;background:#fff;border:1px solid #d5ddd2;border-radius:16px;box-shadow:0 12px 40px #233d321a}.authcard .brand{margin-bottom:24px}.authcard form{display:grid;gap:14px;margin-top:20px}.authcard label{display:grid;gap:6px}.authcard input{width:100%;padding:10px}.authcard p{color:#53645b;line-height:1.5}.authcard button{padding:11px}.authcard #gateSignout{margin-top:16px}.topactions #accountLabel{font-size:12px;overflow-wrap:anywhere;color:inherit}
 
 .legend-dot.camp{background:#315f9c;border-radius:2px}.campmarker:focus rect{stroke:#f8c75f;stroke-width:4px}
+.feature small{grid-column:1/-1;color:#5d6d61;font-size:.75rem;line-height:1.4;margin-bottom:3px}
