@@ -12,7 +12,13 @@
  async function logout(){try{const {error}=await sb.auth.signOut({scope:'local'});if(error)fail(error);clear();location.replace(redirect)}catch(e){message('Sign out failed: '+e.message);alert('Sign out failed: '+e.message)}}
  $('gateSignout').onclick=logout;$('signoutBtn').onclick=logout;
  $('loginForm').onsubmit=async e=>{e.preventDefault();const b=e.target.querySelector('[type=submit]');b.disabled=true;message('Signing in…');try{const {data,error}=await sb.auth.signInWithPassword({email:$('loginEmail').value.trim(),password:$('loginPassword').value});if(error)fail(error);$('loginPassword').value='';await enter(data.session)}catch(err){message(err.message)}finally{b.disabled=false}};
- $('forgotBtn').onclick=async()=>{const email=$('loginEmail').value.trim();if(!email||!$('loginEmail').checkValidity()){message('Enter your email address first.');return}try{const {error}=await sb.auth.resetPasswordForEmail(email,{redirectTo:redirect});if(error)fail(error);message('If your account is eligible, a password reset email will arrive.')}catch(e){message(e.message)}};
+ $('forgotBtn').onclick=async()=>{
+  const email=$('loginEmail').value.trim(), button=$('forgotBtn');
+  if(!email||!$('loginEmail').checkValidity()){message('Enter a valid email address first.');$('loginEmail').focus();return}
+  const original=button.textContent;button.disabled=true;button.textContent='Sending…';message('Requesting a password reset email from Supabase…');
+  const slow=setTimeout(()=>message('Still waiting for Supabase. Check your connection and Authentication logs if this persists.'),10000);
+  try{const {error}=await sb.auth.resetPasswordForEmail(email,{redirectTo:redirect});if(error)fail(error);message('Reset request accepted. If your account is eligible, check your inbox and spam folder.')}catch(e){message('Password reset failed: '+(e?.message||String(e)));console.error('Atlas password reset failed:',e)}finally{clearTimeout(slow);button.disabled=false;button.textContent=original}
+ };
  $('passwordForm').onsubmit=async e=>{e.preventDefault();try{const {error}=await sb.auth.updateUser({password:$('newPassword').value});if(error)fail(error);$('newPassword').value='';recovery=false;location.replace(redirect)}catch(e){message(e.message)}};
  const download=async name=>{const {data,error}=await sb.storage.from('eagle-lake-private').download(name);if(error)fail(error);return data};
  async function enter(session){
