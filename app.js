@@ -7,6 +7,10 @@ const D = window.EAGLE_DATA,
     NS = 'http://www.w3.org/2000/svg';
 D.stands = D.stands.filter(s => s.id !== 's03');
 const cloud = window.ATLAS_CLOUD, byId = new Map(D.stands.map(s => [s.id, s]));
+const originalStandNames = new Map(D.stands.map(s => [s.id, s.name]));
+let standNamesAvailable = cloud.initialStandNames !== null;
+applyStandNames(cloud.initialStandNames);
+
 let species = 'deer',
     selected = null,
     mode = 'adaptive',
@@ -81,13 +85,22 @@ function canEdit(r) {
     return cloud.role === 'admin' || r.owner_id === cloud.user.id;
 }
 
+function applyStandNames(rows) {
+    const names = new Map((rows ?? []).map(r => [r.stand_id, r.name]));
+    for (const stand of D.stands)
+        stand.name = names.get(stand.id) ?? originalStandNames.get(stand.id);
+}
+
 async function refreshRecords() {
     if (busy)
         return;
     busy = true;
     status('Refreshing shared records…');
     try {
-        logs = (await cloud.list()).filter(r => byId.has(r.stand));
+        const [records, standNames] = await Promise.all([cloud.list(), cloud.listStandNames()]);
+        logs = records.filter(r => byId.has(r.stand));
+        standNamesAvailable = standNames !== null;
+        applyStandNames(standNames);
         render();
         status('Shared records up to date');
     }
@@ -295,39 +308,33 @@ function color(v) {
     return v.rank <= 5 ? '#376c46' : v.rank <= 12 ? '#6c8c50' : '#b87d3c';
 }
 // Map labels identify stands, not their current habitat ranks or database IDs.
-const standAbbreviations = Object.freeze({
-    "Lester's Corner Stand": 'LCS',
-    'Redneck Stand': 'RS',
-    'Long Hill Bear': 'LHB',
-    '6 Bear Stand': '6BS',
-    "Kennedy's Stand": 'KS',
-    'Moose Crossing Stand': 'MCS',
-    'Pond Stand': 'PS',
-    '4 Corners Stand': '4CS',
-    'Original Bear Stand (Tiburs)': 'OBST',
-    "Luke's Stand": 'LS',
-    'Thermometer Stand': 'TS',
-    'Long Hill Stand': 'LHS',
-    'Grandpas Hollow': 'GH',
-    "Kate's Landing": 'KL',
-    'Old House Stand': 'OHS',
-    'Hardwood Stand': 'HS',
-    'Peninsula Stand': 'PNS',
-    'Tower': 'TWR',
-    'Taj Mahal Stand': 'TMS',
-    "Tibor's Corner Stand": 'TCS'
-});
-
-function standAbbreviation(s) {
-    return standAbbreviations[s.name] || s.name.trim().split(/[^\p{L}\p{N}']+/u).filter(Boolean).map(w => w[0]).join('').toUpperCase().slice(0, 5) || 'S';
+function standAcronyms(stands) {
+    const ordered = [...stands].sort((a, b) => a.id.localeCompare(b.id));
+    const initials = ordered.map(stand => {
+        const words = stand.name.replace(/['’]/g, '').match(/[\p{L}\p{N}]+/gu) ?? [];
+        const label = words.length === 1
+            ? Array.from(words[0]).slice(0, 3).join('')
+            : words.slice(0, 5).map(word => Array.from(word)[0]).join('');
+        return label.toUpperCase() || 'S';
+    });
+    const reserved = new Set(initials), used = new Set();
+    return new Map(ordered.map((stand, index) => {
+        const base = initials[index];
+        let label = base, suffix = 2;
+        while (used.has(label) || (label !== base && reserved.has(label)))
+            label = base + suffix++;
+        used.add(label);
+        return [stand.id, label];
+    }));
 }
 
 function renderMarkers(values) {
+    const acronyms = standAcronyms(D.stands);
     $('markerLayer').replaceChildren();
     markerGroups = [];
     for (const v of [...values].reverse()) {
         const s = v.s,
-            abbr = standAbbreviation(s),
+            abbr = acronyms.get(s.id),
             radius = Math.max(16, 6 + abbr.length * 4),
             g = element('g', {
             class: `standmarker${selected === s.id ? ' selected' : ''}`,
@@ -667,9 +674,59 @@ function renderPopup(v, pool) {
     const displayed = mode !== 'adaptive' ? v.base == null ? '—' : (v.base * 100).toFixed(1) : v.index == null ? '—' : v.index.toFixed(1);
     $('popBody').innerHTML = `${notice ? `<div class="notice">${esc(notice)}</div>` : ''}<div class="statgrid">${stat('Current rank', v.rank == null ? '—' : `#${v.rank}`, mode === 'legacy' ? 'Original V3' : mode === 'habitat' ? 'V4 habitat' : 'V4 + history')}${stat('Current index', displayed, 'Relative score / 100')}${stat('Estimated encounter rate', pct(v.expectedEncounter), a.encounterN ? 'Smoothed estimate' : 'No known encounter results')}${stat('Observed encounter rate', pct(v.observedEncounter), a.encounterN ? `${a.hits} of ${a.encounterN} known-result sits` : 'No known encounter results')}${stat('Expected harvest success', pct(v.expected), a.n ? 'Smoothed estimate' : 'No stand effort logged')}${stat('Observed harvest success', pct(v.observed), a.n ? `${a.successful} of ${a.n} sits` : 'No hunts logged')}</div><div class="subhead">Hunting history · all years</div><div class="statgrid">${stat('Hunts logged', a.n)}${stat('Animals seen (recorded counts)', a.seen, a.knownSeen ? `${a.knownSeen} sits with known counts` : 'No counts recorded')}${stat('Animals harvested', a.total, a.historic ? `${a.historic} with unknown effort` : '')}${stat('Sightings / recorded sit', a.knownSeen ? (a.seen / a.knownSeen).toFixed(2) : '—', a.knownSeen ? `${a.knownSeen} sits with known counts` : 'No counts recorded')}</div><p class="hint">Sightings count even when no shot is taken. Enter zero only if you saw none; leave unknown counts blank. Harvest-only records affect rank slightly but not rates.</p>${standRecords(s)}<div class="subhead">Habitat model comparison</div><div class="statgrid">${stat('V4 habitat index', num(s[species + '_v4']), s[species + '_v4_rank'] ? `Rank #${s[species + '_v4_rank']}` : 'Not scored')}${stat('Original V3 index', num(s[species + '_v3']), s[species + '_v3_rank'] ? `Rank #${s[species + '_v3_rank']}` : 'Not scored')}${stat('Updated terrain proxy', num(s[species + '_terrain_v4']))}${stat('Updated forest structure proxy', num(s.structure_v4))}</div><div class="subhead">Original V3 factors</div>${factors.map(([n, f]) => feature(n, f == null ? null : f * 100)).join('')}${feature('American beech', s.beech_pct)}${feature('Red oak', s.oak_pct)}${feature('Conifer composition', s.conifer_pct)}${feature('Canopy closure', s.canopy_pct)}<p class="hint">2009 forest inventory · 75 m radius · ${pct(s.eligible_75m_fraction)} eligible dry-land coverage. Habitat indices are not probabilities. ${mode === 'adaptive' && a.encounterN ? `Rank adjustment: ${v.adjust >= 0 ? '+' : ''}${v.adjust.toFixed(1)} points from encounter results. ` : ''}${mode === 'adaptive' && v.bonus ? `Historical bonus: +${v.bonus} points.` : ''}</p>${forestMetrics(s.forest_update)}${regionalMetrics(species)}`;
     sectionizePanel('Stand overview');
-    $('popBody').insertAdjacentHTML('afterbegin', `<div class="popactions"><button class="primary" id="logSit">+ Log hunt</button></div>`);
+    const editButton = cloud.role === 'admin' && standNamesAvailable
+        ? '<button type="button" id="renameStand">Edit stand name</button>' : '';
+    $('popBody').insertAdjacentHTML('afterbegin', `<div class="popactions"><button class="primary" id="logSit">+ Log hunt</button>${editButton}</div>`);
     $('logSit').onclick = () => openEntry('hunt', s.id, species);
+    if (editButton)
+        $('renameStand').onclick = () => openStandEditor(s);
 }
+
+const standEditor = $('standEditor'), standName = $('standName');
+const standEditorStatus = $('standEditorStatus'), standEditorForm = $('standEditorForm');
+
+function openStandEditor(stand) {
+    if (busy)
+        return;
+    standEditorForm.dataset.stand = stand.id;
+    standName.value = stand.name;
+    standEditorStatus.textContent = '';
+    standEditor.showModal();
+    standName.select();
+}
+
+standEditorForm.onsubmit = async event => {
+    event.preventDefault();
+    if (busy)
+        return;
+    const name = standName.value.trim(), stand = byId.get(standEditorForm.dataset.stand);
+    if (!name) {
+        standEditorStatus.textContent = 'Enter a stand name.';
+        standName.focus();
+        return;
+    }
+    if (name === stand.name) {
+        standEditor.close();
+        return;
+    }
+    const submit = standEditorForm.querySelector('[type=submit]');
+    busy = submit.disabled = true;
+    standEditorStatus.textContent = 'Saving…';
+    try {
+        const saved = await cloud.writeStandName(stand.id, name);
+        stand.name = saved.name;
+        standEditor.close();
+        render();
+        $('renameStand')?.focus();
+        toast('Stand name updated.');
+    }
+    catch (error) {
+        standEditorStatus.textContent = 'Could not save the stand name. ' + error.message;
+    }
+    finally {
+        busy = submit.disabled = false;
+    }
+};
 
 // Scouting grid and location assessment
 const scoutFields = {};
@@ -883,7 +940,6 @@ svg.addEventListener('keydown', e => {
         updateView();
     }
 });
-$('entryStand').innerHTML = [...D.stands].sort((a, b) => a.name.localeCompare(b.name)).map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
 
 // Hunt entry and editing
 
@@ -916,6 +972,7 @@ function openEntry(type, stand, sp, r = null) {
     editing = r?.id ?? null;
     $('entryForm').reset();
     $('entryTitle').textContent = r ? 'Edit record' : 'Log a hunt';
+    $('entryStand').innerHTML = [...D.stands].sort((a, b) => a.name.localeCompare(b.name)).map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
     $('entryStand').value = stand || D.stands[0].id;
     $('entrySpecies').value = sp;
     $('entryDate').value = r?.date || dateNow();
