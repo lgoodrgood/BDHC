@@ -1,196 +1,1753 @@
 'use strict';
-const D=window.EAGLE_DATA, $=id=>document.getElementById(id), svg=$('map'), NS='http://www.w3.org/2000/svg';
-D.stands=D.stands.filter(s=>s.id!=='s03');
-const cloud=window.ATLAS_CLOUD, byId=new Map(D.stands.map(s=>[s.id,s]));
-let species='deer', selected=null, mode='adaptive', logs=cloud.initialLogs.filter(r=>byId.has(r.stand)), editing=null, toastTimer, busy=false;
-const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const clamp=(x,a,b)=>Math.max(a,Math.min(b,x)); const pct=x=>x==null?'—':`${(x*100).toFixed(1)}%`; const num=x=>x==null?'—':(x*100).toFixed(1); const dateNow=()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`};
-function toast(t){$('toast').textContent=t;$('toast').classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.remove('show'),3500)}
-function validate(r){return r&&typeof r.id==='string'&&r.id.length>0&&r.id.length<150&&byId.has(r.stand)&&['deer','bear'].includes(r.species)&&['hunt','harvest'].includes(r.type)&&typeof r.date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(r.date)&&!isNaN(Date.parse(r.date))&&Number.isInteger(r.harvest)&&r.harvest>=0&&r.harvest<=100&&(r.type!=='harvest'||r.harvest>0)&&(r.hours==null||(Number.isFinite(r.hours)&&r.hours>0&&r.hours<=24))&&(r.seen==null||(Number.isInteger(r.seen)&&r.seen>=0&&r.seen<=999))&&typeof r.notes==='string'&&r.notes.length<=1000&&Number.isFinite(r.updated)}
-function status(t){$('storageStatus').textContent=t}
-function canEdit(r){return cloud.role==='admin'||r.owner_id===cloud.user.id}
-async function refreshRecords(){if(busy)return;busy=true;status('Refreshing shared records…');try{logs=(await cloud.list()).filter(r=>byId.has(r.stand));render();status('Shared records up to date')}catch(e){status('Refresh failed · data may be stale');toast(e.message)}finally{busy=false}}
-window.atlasRefresh=refreshRecords;
+
+// Application state and shared data
+const D = window.EAGLE_DATA,
+    $ = id => document.getElementById(id),
+    svg = $('map'),
+    NS = 'http://www.w3.org/2000/svg';
+D.stands = D.stands.filter(s => s.id !== 's03');
+const cloud = window.ATLAS_CLOUD, byId = new Map(D.stands.map(s => [s.id, s]));
+let species = 'deer',
+    selected = null,
+    mode = 'adaptive',
+    logs = cloud.initialLogs.filter(r => byId.has(r.stand)),
+    editing = null,
+    toastTimer,
+    busy = false;
+
+// Formatting, validation and record permissions
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+}[c]));
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+const pct = x => x == null ? '—' : `${(x * 100).toFixed(1)}%`;
+const num = x => x == null ? '—' : (x * 100).toFixed(1);
+const dateNow = () => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+function toast(t) {
+    $('toast').textContent = t;
+    $('toast').classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => $('toast').classList.remove('show'), 3500);
+}
+
+// Outcome is independent of whether a full hunt or only a harvest was recorded.
+const outcomeLabels = {
+    harvested: 'Harvested an Animal', unable: 'Unable to Shoot',
+    missed: 'Missed Shot', nothing: 'Saw Nothing',
+    seen_unknown: 'Saw Animals — Outcome Unknown', unknown: 'Outcome Not Recorded'
+};
+function huntOutcome(r) {
+    if (r.outcome && Object.hasOwn(outcomeLabels, r.outcome)) return r.outcome;
+    if (r.harvest > 0) return 'harvested';
+    if (r.seen === 0) return 'nothing';
+    if (r.seen > 0) return 'seen_unknown';
+    return 'unknown';
+}
+const outcomeLabel = r => outcomeLabels[huntOutcome(r)];
+function validOutcome(r) {
+    switch (r.outcome) {
+        case null: case undefined: return true; // Old records and imports
+        case 'harvested': return r.harvest > 0 && (r.seen == null || r.seen >= r.harvest);
+        case 'unable': case 'missed': return r.type === 'hunt' && r.harvest === 0 && (r.seen == null || r.seen > 0);
+        case 'nothing': return r.type === 'hunt' && r.harvest === 0 && r.seen === 0;
+        default: return false;
+    }
+}
+
+function validate(r) {
+    return r && typeof r.id === 'string' && r.id.length > 0 && r.id.length < 150 && byId.has(r.stand)
+        && ['deer', 'bear'].includes(r.species)
+        && ['hunt', 'harvest'].includes(r.type)
+        && typeof r.date === 'string'
+        && /^\d{4}-\d{2}-\d{2}$/.test(r.date)
+        && !isNaN(Date.parse(r.date))
+        && Number.isInteger(r.harvest)
+        && r.harvest >= 0
+        && r.harvest <= 100 && (r.type !== 'harvest' || r.harvest > 0) && (r.hours == null || (Number.isFinite(r.hours) && r.hours > 0 && r.hours <= 24)) && (r.seen == null || (Number.isInteger(r.seen) && r.seen >= 0 && r.seen <= 999))
+        && typeof r.notes === 'string'
+        && r.notes.length <= 1000
+        && Number.isFinite(r.updated) && validOutcome(r);
+}
+
+function status(t) {
+    $('storageStatus').textContent = t;
+}
+
+function canEdit(r) {
+    return cloud.role === 'admin' || r.owner_id === cloud.user.id;
+}
+
+async function refreshRecords() {
+    if (busy)
+        return;
+    busy = true;
+    status('Refreshing shared records…');
+    try {
+        logs = (await cloud.list()).filter(r => byId.has(r.stand));
+        render();
+        status('Shared records up to date');
+    }
+    catch (e) {
+        status('Refresh failed · data may be stale');
+        toast(e.message);
+    }
+    finally {
+        busy = false;
+    }
+}
+window.atlasRefresh = refreshRecords;
+
+// Hunt statistics and adaptive rankings
 // Encounter records are distinct from harvest records. A null seen count is unknown,
 // not zero. A harvest during a sit proves at least one encounter.
-function aggregate(rows){
- const hunts=rows.filter(r=>r.type==='hunt'), successful=hunts.filter(r=>r.harvest>0).length,
- h=hunts.filter(r=>r.hours!=null), seen=hunts.filter(r=>r.seen!=null),
- encounters=hunts.filter(r=>r.seen!=null||r.harvest>0), hits=encounters.filter(r=>(r.seen??0)>0||r.harvest>0).length;
- return {n:hunts.length,successful,total:rows.reduce((t,r)=>t+r.harvest,0),historic:rows.filter(r=>r.type==='harvest').reduce((t,r)=>t+r.harvest,0),hours:h.reduce((t,r)=>t+r.hours,0),knownHours:h.length,hourHarvest:h.reduce((t,r)=>t+r.harvest,0),knownSeen:seen.length,seen:seen.reduce((t,r)=>t+Math.max(r.seen,r.harvest),0),encounterN:encounters.length,hits};
+
+function aggregate(rows) {
+    const hunts = rows.filter(r => r.type === 'hunt'),
+        successful = hunts.filter(r => r.harvest > 0).length,
+        h = hunts.filter(r => r.hours != null),
+        seen = hunts.filter(r => r.seen != null),
+        encounters = hunts.filter(r => r.seen != null || r.harvest > 0 || ['unable', 'missed'].includes(r.outcome)),
+        hits = encounters.filter(r => (r.seen ?? 0) > 0 || r.harvest > 0 || ['unable', 'missed'].includes(r.outcome)).length;
+    return {
+        n: hunts.length,
+        successful,
+        total: rows.reduce((t, r) => t + r.harvest, 0),
+        historic: rows.filter(r => r.type === 'harvest').reduce((t, r) => t + r.harvest, 0),
+        hours: h.reduce((t, r) => t + r.hours, 0),
+        knownHours: h.length,
+        hourHarvest: h.reduce((t, r) => t + r.harvest, 0),
+        knownSeen: seen.length,
+        seen: seen.reduce((t, r) => t + Math.max(r.seen, r.harvest), 0),
+        encounterN: encounters.length,
+        hits
+    };
 }
-const modelKey=()=>mode==='legacy'?'v3':'v4';
-function calc(sp){
- const pool=aggregate(logs.filter(r=>r.species===sp));
- // Weak neutral regularizer for the camp encounter reference (two hypothetical sits).
- const prior=(pool.hits+1)/(pool.encounterN+2), harvestPrior=pool.n?pool.successful/pool.n:null;
- let values=D.stands.map(s=>{const a=aggregate(logs.filter(r=>r.species===sp&&r.stand===s.id)),base=s[sp+'_'+modelKey()],expected=a.n?(a.successful+5*harvestPrior)/(a.n+5):null,expectedEncounter=a.encounterN?(a.hits+5*prior)/(a.encounterN+5):null,adjust=expectedEncounter==null?0:30*(expectedEncounter-prior),bonus=Math.min(6,2*a.historic);return {s,a,base,expected,expectedEncounter,observedEncounter:a.encounterN?a.hits/a.encounterN:null,adjust,bonus,index:base==null?null:clamp(base*100+adjust+bonus,0,100),observed:a.n?a.successful/a.n:null}});
- values.sort((a,b)=>{let av=mode!=='adaptive'?(a.base==null?null:a.base*100):a.index,bv=mode!=='adaptive'?(b.base==null?null:b.base*100):b.index;return (bv??-Infinity)-(av??-Infinity)||((a.s[sp+'_'+modelKey()+'_rank']??999)-(b.s[sp+'_'+modelKey()+'_rank']??999))||a.s.name.localeCompare(b.s.name)});let rank=0;values.forEach(v=>v.rank=v.base==null?null:++rank);return {values,pool,prior}
+const modelKey = () => mode === 'legacy' ? 'v3' : 'v4';
+
+function calc(sp) {
+    const pool = aggregate(logs.filter(r => r.species === sp));
+    // Weak neutral regularizer for the camp encounter reference (two hypothetical sits).
+    const prior = (pool.hits + 1) / (pool.encounterN + 2),
+        harvestPrior = pool.n ? pool.successful / pool.n : null;
+    let values = D.stands.map(s => {
+        const a = aggregate(logs.filter(r => r.species === sp && r.stand === s.id)),
+            base = s[sp + '_' + modelKey()],
+            expected = a.n ? (a.successful + 5 * harvestPrior) / (a.n + 5) : null,
+            expectedEncounter = a.encounterN ? (a.hits + 5 * prior) / (a.encounterN + 5) : null,
+            adjust = expectedEncounter == null ? 0 : 30 * (expectedEncounter - prior),
+            bonus = Math.min(6, 2 * a.historic);
+        return {
+            s,
+            a,
+            base,
+            expected,
+            expectedEncounter,
+            observedEncounter: a.encounterN ? a.hits / a.encounterN : null,
+            adjust,
+            bonus,
+            index: base == null ? null : clamp(base * 100 + adjust + bonus, 0, 100),
+            observed: a.n ? a.successful / a.n : null
+        };
+    });
+    values.sort((a, b) => {
+        let av = mode !== 'adaptive' ? (a.base == null ? null : a.base * 100) : a.index,
+            bv = mode !== 'adaptive' ? (b.base == null ? null : b.base * 100) : b.index;
+        return (bv ?? -Infinity) - (av ?? -Infinity) || ((a.s[sp + '_' + modelKey() + '_rank'] ?? 999) - (b.s[sp + '_' + modelKey() + '_rank'] ?? 999)) || a.s.name.localeCompare(b.s.name);
+    });
+    let rank = 0;
+    values.forEach(v => v.rank = v.base == null ? null : ++rank);
+    return { values, pool, prior };
 }
-function element(tag,attr={},parent){const el=document.createElementNS(NS,tag);for(const [k,v] of Object.entries(attr))el.setAttribute(k,v);if(parent)parent.append(el);return el}
-function drawStatic(){const base=$('baseLayer');element('rect',{width:D.width,height:D.height,fill:'url(#missing)'},base);element('image',{href:cloud.assets['terrain.png'],width:D.width,height:D.height,preserveAspectRatio:'none'},base);for(const [id,href] of Object.entries(D.forestLayers||{})){const group=$(id);if(group)element('image',{href,width:D.width,height:D.height,preserveAspectRatio:'none','pointer-events':'none'},group)}for(const p of D.water.wetlands)element('path',{d:p,fill:'#8da995','fill-opacity':.78,'fill-rule':'evenodd',stroke:'#698e77','stroke-width':.5,'vector-effect':'non-scaling-stroke'},$('wetLayer'));for(const p of D.water.waterbodies)element('path',{d:p,fill:'#78a8bf','fill-rule':'evenodd',stroke:'#6696ad','stroke-width':.6,'vector-effect':'non-scaling-stroke'},$('waterLayer'));for(const p of D.water.watercourses)element('path',{d:p,fill:'none',stroke:'#568fae','stroke-width':1.1,'vector-effect':'non-scaling-stroke'},$('waterLayer'));if(D.propertyBoundary)element('path',{d:D.propertyBoundary.path,fill:'none',stroke:'#394e42','stroke-width':2,'stroke-linejoin':'round','vector-effect':'non-scaling-stroke'},$('parcelLayer'));for(const t of D.trails){let el=element('path',{d:t.path,fill:'none',stroke:'#79563b','stroke-width':1.6,'stroke-linecap':'round','stroke-linejoin':'round','vector-effect':'non-scaling-stroke'},$('trailLayer'));element('title',{},el).textContent=t.name}}
-let scoutPoint=null,campSelected=false;
-let view={x:0,y:0,w:D.width,h:D.height}, fit={...view}, markerGroups=[];
-function resetView(){const aspect=svg.clientWidth/Math.max(1,svg.clientHeight), padding=80;let w=D.width+padding*2,h=D.height+padding*2;if(w/h<aspect)w=h*aspect;else h=w/aspect;fit={x:(D.width-w)/2,y:(D.height-h)/2,w,h};view={...fit};updateView()}
-function updateView(){svg.setAttribute('viewBox',`${view.x} ${view.y} ${view.w} ${view.h}`);let scale=view.w/Math.max(1,svg.clientWidth);for(const {g,s,label} of markerGroups){g.setAttribute('transform',`translate(${s.x} ${s.y}) scale(${scale})`);label.style.display=$('labelsToggle').checked?'':'none'}let target=scale*90, distance=[10,20,50,100,200,500,1000,2000].reduce((a,b)=>Math.abs(b-target)<Math.abs(a-target)?b:a);$('scaleBar').style.width=`${distance/scale}px`;$('scaleText').textContent=distance>=1000?`${distance/1000} km`:`${distance} m`;scalePlanMarkers()}
-function zoom(f,px=.5,py=.5){const w=clamp(view.w*f,fit.w/12,fit.w*2),h=w*view.h/view.w;view.x+=(view.w-w)*px;view.y+=(view.h-h)*py;view.w=w;view.h=h;updateView()}
-function center(s){if(view.w>fit.w*.62)zoom(.61);view.x=s.x-view.w*.43;view.y=s.y-view.h*.45;updateView()}
-function color(v){if(v.rank==null)return '#898f89';return v.rank<=5?'#376c46':v.rank<=12?'#6c8c50':'#b87d3c'}
+
+// SVG map layers and viewport
+
+function element(tag, attr = {}, parent) {
+    const el = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attr))
+        el.setAttribute(k, v);
+    if (parent)
+        parent.append(el);
+    return el;
+}
+
+function drawStatic() {
+    const base = $('baseLayer');
+    element('rect', { width: D.width, height: D.height, fill: 'url(#missing)' }, base);
+    element('image', {
+        href: cloud.assets['terrain.png'],
+        width: D.width,
+        height: D.height,
+        preserveAspectRatio: 'none'
+    }, base);
+    for (const [id, href] of Object.entries(D.forestLayers || {})) {
+        const group = $(id);
+        if (group)
+            element('image', {
+                href,
+                width: D.width,
+                height: D.height,
+                preserveAspectRatio: 'none',
+                'pointer-events': 'none'
+            }, group);
+    }
+    for (const p of D.water.wetlands)
+        element('path', {
+            d: p,
+            fill: '#8da995',
+            'fill-opacity': .78,
+            'fill-rule': 'evenodd',
+            stroke: '#698e77',
+            'stroke-width': .5,
+            'vector-effect': 'non-scaling-stroke'
+        }, $('wetLayer'));
+    for (const p of D.water.waterbodies)
+        element('path', {
+            d: p,
+            fill: '#78a8bf',
+            'fill-rule': 'evenodd',
+            stroke: '#6696ad',
+            'stroke-width': .6,
+            'vector-effect': 'non-scaling-stroke'
+        }, $('waterLayer'));
+    for (const p of D.water.watercourses)
+        element('path', {
+            d: p,
+            fill: 'none',
+            stroke: '#568fae',
+            'stroke-width': 1.1,
+            'vector-effect': 'non-scaling-stroke'
+        }, $('waterLayer'));
+    if (D.propertyBoundary)
+        element('path', {
+            d: D.propertyBoundary.path,
+            fill: 'none',
+            stroke: '#394e42',
+            'stroke-width': 2,
+            'stroke-linejoin': 'round',
+            'vector-effect': 'non-scaling-stroke'
+        }, $('parcelLayer'));
+    for (const t of D.trails) {
+        let el = element('path', {
+            d: t.path,
+            fill: 'none',
+            stroke: '#79563b',
+            'stroke-width': 1.6,
+            'stroke-linecap': 'round',
+            'stroke-linejoin': 'round',
+            'vector-effect': 'non-scaling-stroke'
+        }, $('trailLayer'));
+        element('title', {}, el).textContent = t.name;
+    }
+}
+let scoutPoint = null, campSelected = false;
+let view = {
+    x: 0, y: 0, w: D.width, h: D.height
+}, fit = { ...view }, markerGroups = [];
+
+function resetView() {
+    const aspect = svg.clientWidth / Math.max(1, svg.clientHeight), padding = 80;
+    let w = D.width + padding * 2, h = D.height + padding * 2;
+    if (w / h < aspect)
+        w = h * aspect;
+    else
+        h = w / aspect;
+    fit = {
+        x: (D.width - w) / 2, y: (D.height - h) / 2, w, h
+    };
+    view = { ...fit };
+    updateView();
+}
+
+function updateView() {
+    svg.setAttribute('viewBox', `${view.x} ${view.y} ${view.w} ${view.h}`);
+    let scale = view.w / Math.max(1, svg.clientWidth);
+    for (const { g, s, label } of markerGroups) {
+        g.setAttribute('transform', `translate(${s.x} ${s.y}) scale(${scale})`);
+        label.style.display = $('labelsToggle').checked ? '' : 'none';
+    }
+    let target = scale * 90,
+        distance = [10, 20, 50, 100, 200, 500, 1000, 2000].reduce((a, b) => Math.abs(b - target) < Math.abs(a - target) ? b : a);
+    $('scaleBar').style.width = `${distance / scale}px`;
+    $('scaleText').textContent = distance >= 1000 ? `${distance / 1000} km` : `${distance} m`;
+    scalePlanMarkers();
+}
+
+function zoom(f, px = .5, py = .5) {
+    const w = clamp(view.w * f, fit.w / 12, fit.w * 2), h = w * view.h / view.w;
+    view.x += (view.w - w) * px;
+    view.y += (view.h - h) * py;
+    view.w = w;
+    view.h = h;
+    updateView();
+}
+
+function center(s) {
+    if (view.w > fit.w * .62)
+        zoom(.61);
+    view.x = s.x - view.w * .43;
+    view.y = s.y - view.h * .45;
+    updateView();
+}
+
+function color(v) {
+    if (v.rank == null)
+        return '#898f89';
+    return v.rank <= 5 ? '#376c46' : v.rank <= 12 ? '#6c8c50' : '#b87d3c';
+}
 // Map labels identify stands, not their current habitat ranks or database IDs.
-const standAbbreviations=Object.freeze({
- "Lester's Corner Stand":'LCS', 'Redneck Stand':'RS', 'Long Hill Bear':'LHB',
- '6 Bear Stand':'6BS', "Kennedy's Stand":'KS', 'Moose Crossing Stand':'MCS',
- 'Pond Stand':'PS', '4 Corners Stand':'4CS', 'Original Bear Stand (Tiburs)':'OBST',
- "Luke's Stand":'LS', 'Thermometer Stand':'TS', 'Long Hill Stand':'LHS',
- 'Grandpas Hollow':'GH', "Kate's Landing":'KL', 'Old House Stand':'OHS',
- 'Hardwood Stand':'HS', 'Peninsula Stand':'PNS', 'Tower':'TWR',
- 'Taj Mahal Stand':'TMS', "Tibor's Corner Stand":'TCS'
+const standAbbreviations = Object.freeze({
+    "Lester's Corner Stand": 'LCS',
+    'Redneck Stand': 'RS',
+    'Long Hill Bear': 'LHB',
+    '6 Bear Stand': '6BS',
+    "Kennedy's Stand": 'KS',
+    'Moose Crossing Stand': 'MCS',
+    'Pond Stand': 'PS',
+    '4 Corners Stand': '4CS',
+    'Original Bear Stand (Tiburs)': 'OBST',
+    "Luke's Stand": 'LS',
+    'Thermometer Stand': 'TS',
+    'Long Hill Stand': 'LHS',
+    'Grandpas Hollow': 'GH',
+    "Kate's Landing": 'KL',
+    'Old House Stand': 'OHS',
+    'Hardwood Stand': 'HS',
+    'Peninsula Stand': 'PNS',
+    'Tower': 'TWR',
+    'Taj Mahal Stand': 'TMS',
+    "Tibor's Corner Stand": 'TCS'
 });
-function standAbbreviation(s){return standAbbreviations[s.name]||s.name.trim().split(/[^\p{L}\p{N}']+/u).filter(Boolean).map(w=>w[0]).join('').toUpperCase().slice(0,5)||'S'}
-function renderMarkers(values){$('markerLayer').replaceChildren();markerGroups=[];for(const v of [...values].reverse()){const s=v.s,abbr=standAbbreviation(s),radius=Math.max(16,6+abbr.length*4),g=element('g',{class:`standmarker${selected===s.id?' selected':''}`,tabindex:0,role:'button','aria-label':`${s.name}, ${v.rank?'rank '+v.rank:'unranked'}`,'data-stand-id':s.id},$('markerLayer'));element('circle',{r:radius,fill:color(v),stroke:'#fff','stroke-width':2.1},g);let text=element('text',{y:4,'text-anchor':'middle','font-size':11.5,'font-weight':800,fill:'white','pointer-events':'none',class:'stand-abbreviation'},g);text.textContent=abbr;let label=element('text',{x:radius+4,y:4,'font-size':11.5,'font-weight':750,fill:'#263d31',stroke:'#fff','stroke-width':3.5,'paint-order':'stroke','pointer-events':'none'},g);label.textContent=s.name;element('title',{},g).textContent=s.name;g.addEventListener('click',e=>{e.stopPropagation();openStand(s.id,false)});g.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();e.stopPropagation();openStand(s.id,false)}});markerGroups.push({g,s,label})}
- if(D.camp){const s=D.camp,g=element('g',{class:'standmarker campmarker',tabindex:0,role:'button','aria-label':s.name},$('markerLayer'));element('rect',{x:-11,y:-11,width:22,height:22,rx:5,fill:'#315f9c',stroke:'#fff','stroke-width':2},g);element('path',{d:'M-7 0 L0 -6 L7 0 V7 H2 V2 H-2 V7 H-7 Z',fill:'#fff','pointer-events':'none'},g);const label=element('text',{x:15,y:4,'font-size':12,'font-weight':800,fill:'#234c83',stroke:'#fff','stroke-width':3.5,'paint-order':'stroke','pointer-events':'none'},g);label.textContent='BDHC';element('title',{},g).textContent=s.name;g.addEventListener('click',e=>{e.stopPropagation();openCamp()});g.addEventListener('keydown',e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();openCamp()}});markerGroups.push({g,s,label})}
- if(scoutPoint){const s=scoutPoint,g=element('g',{'pointer-events':'none'},$('markerLayer'));element('circle',{r:9,fill:'#fff',stroke:'#225b91','stroke-width':2},g);element('path',{d:'M-13 0H13 M0 -13V13',stroke:'#225b91','stroke-width':2},g);const label=element('text',{x:15,y:4,'font-size':11,'font-weight':800,fill:'#234c83',stroke:'#fff','stroke-width':3,'paint-order':'stroke'},g);label.textContent='Scout point';markerGroups.push({g,s,label})}
- updateView()}
 
+function standAbbreviation(s) {
+    return standAbbreviations[s.name] || s.name.trim().split(/[^\p{L}\p{N}']+/u).filter(Boolean).map(w => w[0]).join('').toUpperCase().slice(0, 5) || 'S';
+}
+
+function renderMarkers(values) {
+    $('markerLayer').replaceChildren();
+    markerGroups = [];
+    for (const v of [...values].reverse()) {
+        const s = v.s,
+            abbr = standAbbreviation(s),
+            radius = Math.max(16, 6 + abbr.length * 4),
+            g = element('g', {
+            class: `standmarker${selected === s.id ? ' selected' : ''}`,
+            tabindex: 0,
+            role: 'button',
+            'aria-label': `${s.name}, ${v.rank ? 'rank ' + v.rank : 'unranked'}`,
+            'data-stand-id': s.id
+        }, $('markerLayer'));
+        element('circle', {
+            r: radius, fill: color(v), stroke: '#fff', 'stroke-width': 2.1
+        }, g);
+        let text = element('text', {
+            y: 4,
+            'text-anchor': 'middle',
+            'font-size': 11.5,
+            'font-weight': 800,
+            fill: 'white',
+            'pointer-events': 'none',
+            class: 'stand-abbreviation'
+        }, g);
+        text.textContent = abbr;
+        let label = element('text', {
+            x: radius + 4,
+            y: 4,
+            'font-size': 11.5,
+            'font-weight': 750,
+            fill: '#263d31',
+            stroke: '#fff',
+            'stroke-width': 3.5,
+            'paint-order': 'stroke',
+            'pointer-events': 'none'
+        }, g);
+        label.textContent = s.name;
+        element('title', {}, g).textContent = s.name;
+        g.addEventListener('click', e => {
+            e.stopPropagation();
+            openStand(s.id, false);
+        });
+        g.addEventListener('keydown', e => {
+            if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                e.stopPropagation();
+                openStand(s.id, false);
+            }
+        });
+        markerGroups.push({ g, s, label });
+    }
+    if (D.camp) {
+        const s = D.camp,
+            g = element('g', {
+            class: 'standmarker campmarker',
+            tabindex: 0,
+            role: 'button',
+            'aria-label': s.name
+        }, $('markerLayer'));
+        element('rect', {
+            x: -11,
+            y: -11,
+            width: 22,
+            height: 22,
+            rx: 5,
+            fill: '#315f9c',
+            stroke: '#fff',
+            'stroke-width': 2
+        }, g);
+        element('path', { d: 'M-7 0 L0 -6 L7 0 V7 H2 V2 H-2 V7 H-7 Z', fill: '#fff', 'pointer-events': 'none' }, g);
+        const label = element('text', {
+            x: 15,
+            y: 4,
+            'font-size': 12,
+            'font-weight': 800,
+            fill: '#234c83',
+            stroke: '#fff',
+            'stroke-width': 3.5,
+            'paint-order': 'stroke',
+            'pointer-events': 'none'
+        }, g);
+        label.textContent = 'BDHC';
+        element('title', {}, g).textContent = s.name;
+        g.addEventListener('click', e => {
+            e.stopPropagation();
+            openCamp();
+        });
+        g.addEventListener('keydown', e => {
+            if (['Enter', ' '].includes(e.key)) {
+                e.preventDefault();
+                openCamp();
+            }
+        });
+        markerGroups.push({ g, s, label });
+    }
+    if (scoutPoint) {
+        const s = scoutPoint, g = element('g', { 'pointer-events': 'none' }, $('markerLayer'));
+        element('circle', {
+            r: 9, fill: '#fff', stroke: '#225b91', 'stroke-width': 2
+        }, g);
+        element('path', { d: 'M-13 0H13 M0 -13V13', stroke: '#225b91', 'stroke-width': 2 }, g);
+        const label = element('text', {
+            x: 15,
+            y: 4,
+            'font-size': 11,
+            'font-weight': 800,
+            fill: '#234c83',
+            stroke: '#fff',
+            'stroke-width': 3,
+            'paint-order': 'stroke'
+        }, g);
+        label.textContent = 'Scout point';
+        markerGroups.push({ g, s, label });
+    }
+    updateView();
+}
+
+// Aerial imagery and coordinate conversion
 // Convert a private WGS84 anchor to UTM; atlas coordinates are local UTM metres, y down.
-function toUTM(lat,lon){const rad=Math.PI/180,phi=lat*rad,zone=Math.floor((lon+180)/6)+1,lambda0=(zone*6-183)*rad,e2=0.00669437999014,ep=e2/(1-e2),sin=Math.sin(phi),cos=Math.cos(phi),tan=Math.tan(phi),N=6378137/Math.sqrt(1-e2*sin*sin),T=tan*tan,C=ep*cos*cos,A=cos*(lon*rad-lambda0),e4=e2*e2,e6=e4*e2,M=6378137*((1-e2/4-3*e4/64-5*e6/256)*phi-(3*e2/8+3*e4/32+45*e6/1024)*Math.sin(2*phi)+(15*e4/256+45*e6/1024)*Math.sin(4*phi)-35*e6/3072*Math.sin(6*phi));return {zone,easting:500000+0.9996*N*(A+(1-T+C)*A**3/6+(5-18*T+T*T+72*C-58*ep)*A**5/120),northing:0.9996*(M+N*tan*(A*A/2+(5-T+9*C+4*C*C)*A**4/24+(61-58*T+T*T+600*C-330*ep)*A**6/720))+(lat<0?10000000:0)}}
-function imageryUrl(){const anchor=D.camp||D.stands[0],p=toUTM(anchor.latitude,anchor.longitude),x=Math.round(p.easting-anchor.x),y=Math.round(p.northing+anchor.y);if(anchor.latitude<0||p.zone!==17)throw Error('Unsupported atlas coordinate zone');const params=new URLSearchParams({bbox:[x,y-D.height,x+D.width,y].join(','),bboxSR:'26917',imageSR:'26917',size:[Math.round(D.width*.8),Math.round(D.height*.8)].join(','),format:'jpg',transparent:'false',f:'image'});return 'https://ws.lioservices.lrc.gov.on.ca/arcgis2/rest/services/LIO_Imagery/Ontario_Imagery_Web_Map_Service/MapServer/export?'+params}
-let imageryReady=false,imageryLoading=false,imageryElement=null,imageryTimer;
-function applyBasemap(){const kind=$('basemapSelector').value,show=kind==='aerial'||kind==='hybrid';$('baseLayer').style.display=kind==='none'||(kind==='aerial'&&imageryReady)?'none':'';$('imageryLayer').style.display=show&&imageryReady?'':'none';$('imageryLayer').style.opacity=kind==='hybrid'?'0.60':'1';$('imageryCredit').hidden=!(show&&imageryReady);$('imageryStatus').textContent=show?(imageryReady?'':imageryLoading?'Loading Ontario aerial imagery…':'Aerial imagery unavailable; terrain shown.'):' ';}
-function loadImagery(){if(imageryReady||imageryLoading)return;imageryLoading=true;let url;try{url=imageryUrl()}catch(err){imageryLoading=false;applyBasemap();return}const img=element('image',{width:D.width,height:D.height,preserveAspectRatio:'none','pointer-events':'none'},$('imageryLayer'));imageryElement=img;function finish(ok){if(imageryElement!==img||!imageryLoading)return;clearTimeout(imageryTimer);imageryLoading=false;imageryReady=ok;if(!ok){img.remove();imageryElement=null}applyBasemap()}img.addEventListener('load',()=>finish(true),{once:true});img.addEventListener('error',()=>finish(false),{once:true});imageryTimer=setTimeout(()=>finish(false),25000);img.setAttribute('href',url);}
-$('basemapSelector').onchange=()=>{if(['aerial','hybrid'].includes($('basemapSelector').value))loadImagery();applyBasemap()};
 
-function openStand(id,move){scoutPoint=null;campSelected=false;selected=id;$('popupTabs').hidden=false;$('popKicker').textContent='STAND DETAILS';$('popup').hidden=false;render();requestAnimationFrame(()=>{if(selected===id)center(byId.get(id))})}
-function closeStand(){selected=null;scoutPoint=null;campSelected=false;$('popup').hidden=true;render()}
-function render(){const {values,pool}=calc(species);$('logCount').textContent=logs.length;$('heatLink').href=cloud.assets[species==='deer'?'deer_rut.png':'black_bear_fall.png'];document.querySelectorAll('[data-species]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.species===species)));const q=$('search').value.trim().toLowerCase(), list=$('standList');list.innerHTML=values.filter(v=>v.s.name.toLowerCase().includes(q)).map(v=>`<button class="standrow ${selected===v.s.id?'selected':''}" data-stand="${v.s.id}"><span class="rank" style="color:${color(v)}">${v.rank??'—'}</span><span class="name">${esc(v.s.name)}<small>${v.a.n} sit${v.a.n!==1?'s':''} · ${v.a.seen} seen · ${v.a.total} harvested</small></span><span class="score">${v.base==null?'—':(mode!=='adaptive'?v.base*100:v.index).toFixed(1)}</span></button>`).join('')||'<div class="empty">No matching stands.</div>';renderMarkers(values);if(selected)renderPopup(values.find(v=>v.s.id===selected),pool);else if(scoutPoint)renderScout();else if(campSelected)renderCamp();if(!$('historyPage').hidden)renderHistory()}
-const stat=(name,value,note='')=>`<div class="stat"><span>${esc(name)}</span><strong>${esc(value)}</strong>${note?`<small>${esc(note)}</small>`:''}</div>`;
-function feature(n,v){return `<div class="feature"><span>${esc(n)}</span><strong>${v==null?'—':`${v.toFixed(1)}%`}</strong><div class="bar"><i style="width:${clamp(v??0,0,100)}%"></i></div></div>`}
-function forestMetrics(f,local=false){if(!f)return '';const fmt=(v,s='',digits=1)=>v==null?'—':Number(v).toFixed(digits)+s;const delta=v=>v==null?'—':(v>0?'+':'')+Number(v).toFixed(1);return `<div class="subhead">Updated forest & terrain · ${local?'selected grid cell':'75 m dry-land area'}</div><div class="statgrid">${stat('2025 canopy closure',fmt(f.closure_2025,'%'),'SCANFI · 30 m native')}${stat('2010 canopy closure',fmt(f.closure_2010,'%'),'SCANFI · 30 m native')}${stat('Canopy change',delta(f.closure_change),'Percentage points · 2010–2025')}${stat('2025 estimated height',fmt(f.height_2025,' m'),'SCANFI · 30 m native')}${stat('2025 estimated forest age',fmt(f.age_2025,' yr',0),'SCANFI · 30 m native')}${stat('2019 LiDAR elevation',fmt(f.elev_2019,' m'),'10 m average · at location')}${stat('2019 LiDAR mean canopy height',fmt(f.height_2019,' m'),'0.5 m source averaged to 10 m')}${stat('2019 area with vegetation ≥ 2 m',fmt(f.tall_2019,'%'),'Height threshold, not crown closure')}${stat('SCANFI broadleaf species cover',fmt(f.broadleaf_2025,'%'),'2025 estimate')}${stat('SCANFI height change',delta(f.height_change)+' m','2010–2025')}</div><p class="hint">V4 uses updated terrain and forest structure alongside the original V3 model. Changes in satellite estimates do not prove logging or current food production. LiDAR height does not measure understory density.</p>`} 
-
-const panelSectionState=new Map();
-function sectionizePanel(firstTitle='Overview'){
- const body=$('popBody'),nodes=[...body.childNodes],fragment=document.createDocumentFragment();let detail,content;
- function start(title){detail=document.createElement('details');detail.className='detail-section';detail.open=panelSectionState.has(title)?panelSectionState.get(title):['Overview','Stand overview','Hunting history · all years','Recorded hunts · all species'].includes(title);const summary=document.createElement('summary');summary.textContent=title;detail.append(summary);content=document.createElement('div');content.className='detail-content';detail.append(content);detail.addEventListener('toggle',e=>{if(e.currentTarget.isConnected)panelSectionState.set(title,e.currentTarget.open)});fragment.append(detail)}
- start(firstTitle);for(const node of nodes){if(node.nodeType===1&&node.classList.contains('subhead'))start(node.textContent);else content.append(node)}body.replaceChildren(fragment);
-}
-function standRecords(s){const rows=logs.filter(r=>r.stand===s.id).sort((a,b)=>b.date.localeCompare(a.date)||b.updated-a.updated);return `<div class="subhead">Recorded hunts · all species</div>${rows.length?`<p class="hint">${rows.length} record${rows.length===1?'':'s'} from this stand · newest first · both species</p><div class="stand-records">${rows.map(r=>`<article class="stand-record"><div class="record-heading"><strong>${esc(r.date)}</strong><span>${r.species==='deer'?'Deer':'Black bear'}</span></div><div class="muted">${esc(cloud.names[r.owner_id]||'Camp member')} · ${r.type==='hunt'?'Sit':'Historical harvest'}</div><div class="record-counts"><span>Hours <strong>${r.hours??'—'}</strong></span><span>Seen <strong>${r.seen??'—'}</strong></span><span>Harvested <strong>${r.harvest}</strong></span></div>${r.notes?`<p class="record-notes">${esc(r.notes)}</p>`:''}${canEdit(r)?`<div class="history-row-actions"><button type="button" data-edit="${esc(r.id)}">Edit</button><button type="button" data-delete="${esc(r.id)}">Delete</button></div>`:''}</article>`).join('')}</div>`:`<div class="stand-empty"><svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 16c2-3 6-3 8 0"/><circle cx="9" cy="9" r=".6" fill="currentColor"/><circle cx="15" cy="9" r=".6" fill="currentColor"/></svg><strong>no hunts here</strong><span>Log a sit or historical harvest to get started.</span></div>`}`}
-$('popBody').addEventListener('click',async e=>{const b=e.target.closest('button[data-edit],button[data-delete]');if(!b)return;const r=logs.find(x=>x.id===(b.dataset.edit||b.dataset.delete));if(!r||!canEdit(r))return;if(b.dataset.edit){openEntry(r.type,r.stand,r.species,r);return}if(busy||!confirm('Delete this record from the shared camp log?'))return;busy=true;try{await cloud.remove(r.id);logs=logs.filter(x=>x.id!==r.id);render();toast('Record deleted.')}catch(err){toast('Delete failed: '+err.message)}finally{busy=false}});
-
-function renderPopup(v,pool){const s=v.s,a=v.a,baseRank=s[species+'_'+modelKey()+'_rank'];$('popName').textContent=s.name;$('popLocation').textContent=`${s.latitude.toFixed(6)}, ${s.longitude.toFixed(6)} · ${baseRank?modelKey().toUpperCase()+' habitat rank #'+baseRank:'Insufficient model coverage'}`;const factors=[['Terrain & water',s[species+'_v2_recomputed']],['Mast potential',s.mast_proxy],['Protective cover',s.cover_proxy],['Forest transition / browse',species==='deer'?s.edge_proxy:Math.max(s.edge_proxy??0,s.browse_proxy??0)]];let notice=s[species+'_'+modelKey()]==null?'Insufficient eligible terrain coverage; no habitat rank. Logs are still supported.':s.inside_parcel_fraction===0?'This stand is outside the mapped property outline.':null;const displayed=mode!=='adaptive'?v.base==null?'—':(v.base*100).toFixed(1):v.index==null?'—':v.index.toFixed(1);$('popBody').innerHTML=`${notice?`<div class="notice">${esc(notice)}</div>`:''}<div class="statgrid">${stat('Current rank',v.rank==null?'—':`#${v.rank}`,mode==='legacy'?'Original V3':mode==='habitat'?'V4 habitat':'V4 + history')}${stat('Current index',displayed,'Relative score / 100')}${stat('Estimated encounter rate',pct(v.expectedEncounter),a.encounterN?'Smoothed estimate':'No known encounter results')}${stat('Observed encounter rate',pct(v.observedEncounter),a.encounterN?`${a.hits} of ${a.encounterN} known-result sits`:'No known encounter results')}${stat('Expected harvest success',pct(v.expected),a.n?'Smoothed estimate':'No stand effort logged')}${stat('Observed harvest success',pct(v.observed),a.n?`${a.successful} of ${a.n} sits`:'No completed sits')}</div><div class="subhead">Hunting history · all years</div><div class="statgrid">${stat('Completed sits',a.n)}${stat('Animals seen (recorded counts)',a.seen,a.knownSeen?`${a.knownSeen} sits with known counts`:'No counts recorded')}${stat('Animals harvested',a.total,a.historic?`${a.historic} historical`:'')}${stat('Sightings / recorded sit',a.knownSeen?(a.seen/a.knownSeen).toFixed(2):'—',a.knownSeen?`${a.knownSeen} sits with known counts`:'No counts recorded')}${stat('Harvests / 10 hours',a.hours?(10*a.hourHarvest/a.hours).toFixed(2):'—',a.hours?`${a.hours.toFixed(1)} recorded hours`:'No hours logged')}</div><p class="hint">Sightings count even when no shot is taken. Enter zero only if you saw none; leave unknown counts blank. Historical harvests affect rank slightly but not rates.</p>${standRecords(s)}<div class="subhead">Habitat model comparison</div><div class="statgrid">${stat('V4 habitat index',num(s[species+'_v4']),s[species+'_v4_rank']?`Rank #${s[species+'_v4_rank']}`:'Not scored')}${stat('Original V3 index',num(s[species+'_v3']),s[species+'_v3_rank']?`Rank #${s[species+'_v3_rank']}`:'Not scored')}${stat('Updated terrain proxy',num(s[species+'_terrain_v4']))}${stat('Updated forest structure proxy',num(s.structure_v4))}</div><div class="subhead">Original V3 factors</div>${factors.map(([n,f])=>feature(n,f==null?null:f*100)).join('')}${feature('American beech',s.beech_pct)}${feature('Red oak',s.oak_pct)}${feature('Conifer composition',s.conifer_pct)}${feature('Canopy closure',s.canopy_pct)}<p class="hint">2009 forest inventory · 75 m radius · ${pct(s.eligible_75m_fraction)} eligible dry-land coverage. Habitat indices are not probabilities. ${mode==='adaptive'&&a.encounterN?`Rank adjustment: ${v.adjust>=0?'+':''}${v.adjust.toFixed(1)} points from encounter results. `:''}${mode==='adaptive'&&v.bonus?`Historical bonus: +${v.bonus} points.`:''}</p>${forestMetrics(s.forest_update)}${regionalMetrics(species)}`;sectionizePanel('Stand overview');$('popBody').insertAdjacentHTML('afterbegin',`<div class="popactions"><button class="primary" id="logSit">+ Log hunt</button><button id="logHarvest">+ Historical harvest</button></div>`);$('logSit').onclick=()=>openEntry('hunt',s.id,species);$('logHarvest').onclick=()=>openEntry('harvest',s.id,species)}
-
-const scoutFields={};
-function gridValue(name,x,y){const grid=D.scout;if(!grid||!grid.fields[name])return null;const c=Math.floor(x/grid.step),r=Math.floor(y/grid.step);if(c<0||r<0||c>=grid.cols||r>=grid.rows)return null;const f=grid.fields[name];if(!scoutFields[name]){const bytes=Uint8Array.from(atob(f.data),ch=>ch.charCodeAt(0));scoutFields[name]=new DataView(bytes.buffer)}const q=scoutFields[name].getInt16(2*(r*grid.cols+c),true);return q===-32768?null:q/f.scale}
-function openCamp(){selected=null;scoutPoint=null;campSelected=true;$('popup').hidden=false;render()}
-function renderCamp(){const c=D.camp;$('popKicker').textContent='CAMP REFERENCE';$('popName').textContent=c.name;$('popLocation').textContent=`${c.latitude.toFixed(6)}, ${c.longitude.toFixed(6)}`;$('popupTabs').hidden=true;$('popBody').innerHTML='<p class="hint">Original iHunter camp waypoint. Reference only: not ranked and not available for logging hunts.</p>'}
-function openScout(x,y){if(x<0||y<0||x>=D.width||y>=D.height)return;selected=null;campSelected=false;scoutPoint={x,y};$('popup').hidden=false;render()}
-function renderScout(){const {x,y}=scoutPoint,g=n=>gridValue(n,x,y),land=g('land'),coverage=g('coverage'),elev=g('elevation'),slope=g('slope'),relief=g('relief'),canopy=g('canopy'),age=g('age'),beech=g('beech'),oak=g('oak'),conifer=g('conifer'),wet=g('wet_distance'),water=g('water_distance'),inside=g('inside'),dist=D.camp?Math.hypot(x-D.camp.x,y-D.camp.y):null;
- $('popKicker').textContent='SCOUT A LOCATION';$('popName').textContent='Potential stand location';$('popLocation').textContent=inside===1?'Within mapped property (not a legal boundary)':inside===0?'Outside mapped property':'Outside mapped data';$('popupTabs').hidden=false;
- const format=(v,suffix='',digits=0)=>v==null?'—':v.toFixed(digits)+suffix;
- if(!D.scout){$('popBody').innerHTML='<div class="notice">Scouting data not installed. Replace map-data.json in private storage.</div>';return}
- const score=land===2||land===3||!elev&&elev!==0||land===0?null:g(mode==='legacy'?species:species+'_v4'),standScores=D.stands.map(s=>s[species+'_'+modelKey()]).filter(v=>v!=null),higher=score==null?null:standScores.filter(v=>v>score).length,median=[...standScores].sort((a,b)=>a-b)[Math.floor(standScores.length/2)],upper=[...standScores].sort((a,b)=>a-b)[Math.floor(standScores.length*.75)];
- let assessment=score==null?'Not enough suitable data to assess this point':score>=upper?'Promising relative habitat':score>=median?'Moderate relative habitat':'Lower relative habitat';if(land===2)assessment='Mapped wetland — dry-land model not applicable';if(land===3)assessment='Mapped open water — not a stand site';
- const loc={0:'Unknown',1:'Forest',2:'Wetland',3:'Open water',4:'Other mapped land'}[land]||'Unknown';
- $('popBody').innerHTML=`<div class="notice"><strong>${esc(assessment)}</strong><br>${score==null?'No habitat rank assigned.':`Habitat only: ${higher} of ${standScores.length} scored stands have a higher ${modelKey().toUpperCase()} index.`}</div><div class="statgrid">${stat('Habitat index',score==null?'—':(score*100).toFixed(1),'75 m neighbourhood / 100')}${stat('Eligible coverage',pct(coverage),'75 m neighbourhood')}${stat('Elevation',format(elev,' m',1),'Original terrain grid')}${stat('Slope',format(slope,'°',1),'Smoothed terrain')}${stat('Relative elevation',format(relief,' m',1),'Compared with surrounding terrain')}${stat('Distance from BDHC',format(dist,' m'))}${stat('Mapped land',loc)}${stat('Distance to wetland',format(wet,' m'))}${stat('Distance to mapped water / stream',format(water,' m'))}${stat('Forest age in 2009',format(age,' yr'))}</div><div class="subhead">Local forest inventory · 2009</div>${feature('Canopy closure',canopy)}${feature('American beech',beech)}${feature('Red oak',oak)}${feature('Conifer composition',conifer)}<p class="hint">Forest percentages describe the inventory polygon at the selected grid cell, not the current tree cover. No recent aerial imagery, actual mast crop, access, wind, legal ownership or shooting safety assessed. The score uses habitat only; no hunt records are attributed to this point.</p>${D.forestUpdateVersion?forestMetrics(Object.fromEntries(['closure_2025','closure_2010','closure_change','height_2025','age_2025','elev_2019','height_2019','tall_2019','broadleaf_2025','height_change'].map(n=>[n,g(n)])),true):''}${regionalMetrics(species)}`;
- const proposal=planResults[planSelected];if(proposal&&Math.hypot(proposal.x-x,proposal.y-y)<1)$('popBody').insertAdjacentHTML('afterbegin',plannerDetails(proposal,planSelected));sectionizePanel('Overview');
+function toUTM(lat, lon) {
+    const rad = Math.PI / 180,
+        phi = lat * rad,
+        zone = Math.floor((lon + 180) / 6) + 1,
+        lambda0 = (zone * 6 - 183) * rad,
+        e2 = 0.00669437999014,
+        ep = e2 / (1 - e2),
+        sin = Math.sin(phi),
+        cos = Math.cos(phi),
+        tan = Math.tan(phi),
+        N = 6378137 / Math.sqrt(1 - e2 * sin * sin),
+        T = tan * tan,
+        C = ep * cos * cos,
+        A = cos * (lon * rad - lambda0),
+        e4 = e2 * e2,
+        e6 = e4 * e2,
+        M = 6378137 * ((1 - e2 / 4 - 3 * e4 / 64 - 5 * e6 / 256) * phi - (3 * e2 / 8 + 3 * e4 / 32 + 45 * e6 / 1024) * Math.sin(2 * phi) + (15 * e4 / 256 + 45 * e6 / 1024) * Math.sin(4 * phi) - 35 * e6 / 3072 * Math.sin(6 * phi));
+    return {
+        zone,
+        easting: 500000 + 0.9996 * N * (A + (1 - T + C) * A ** 3 / 6 + (5 - 18 * T + T * T + 72 * C - 58 * ep) * A ** 5 / 120),
+        northing: 0.9996 * (M + N * tan * (A * A / 2 + (5 - T + 9 * C + 4 * C * C) * A ** 4 / 24 + (61 - 58 * T + T * T + 600 * C - 330 * ep) * A ** 6 / 720)) + (lat < 0 ? 10000000 : 0)
+    };
 }
 
-function regionalMetrics(sp){const reg=D.regional,rows=reg?.series?.[sp]||[];if(!rows.length)return '';const last=rows[rows.length-1];return `<div class="subhead">Regional context · WMU ${reg.wmu}</div><div class="statgrid">${stat(last.year+' harvest',last.harvest.toLocaleString())}${stat('Active hunters',last.hunters.toLocaleString())}${stat('Harvests / 100 hunters',(100*last.harvest/last.hunters).toFixed(1),'All reported seasons')}</div><details><summary>Historical regional harvests</summary><div class="statgrid">${rows.slice().reverse().map(r=>stat(String(r.year),r.harvest.toLocaleString(),`${(100*r.harvest/r.hunters).toFixed(1)} per 100 hunters`)).join('')}</div></details><p class="hint">WMU assignment provisional. Regional harvest-to-hunter ratios are not stand encounter probabilities and do not alter rankings. Ontario hunting activity and harvest data.</p>`}
-function setSpecies(sp){species=sp;render()}
-$('speciesToggle').addEventListener('click',e=>{const b=e.target.closest('[data-species]');if(b)setSpecies(b.dataset.species)});$('popupTabs').addEventListener('click',e=>{const b=e.target.closest('[data-species]');if(b)setSpecies(b.dataset.species)});$('standList').addEventListener('click',e=>{const b=e.target.closest('[data-stand]');if(b)openStand(b.dataset.stand,true)});$('closePopup').onclick=closeStand;$('search').oninput=render;$('rankMode').onchange=e=>{mode=e.target.value;render()};$('labelsToggle').onchange=updateView;document.querySelectorAll('[data-layer]').forEach(c=>c.onchange=()=>$(c.dataset.layer).style.display=c.checked?'':'none');$('zoomIn').onclick=()=>zoom(.7);$('zoomOut').onclick=()=>zoom(1.42);$('resetMap').onclick=resetView;
-svg.addEventListener('wheel',e=>{e.preventDefault();const r=svg.getBoundingClientRect();zoom(e.deltaY<0?.82:1.22,(e.clientX-r.left)/r.width,(e.clientY-r.top)/r.height)},{passive:false});let pointers=new Map(),drag=null,tap=null;svg.addEventListener('pointerdown',e=>{if(e.target.closest('.standmarker')||e.button!==0)return;if(pointers.size===0)tap={x:e.clientX,y:e.clientY,id:e.pointerId,valid:true};else if(tap)tap.valid=false;svg.setPointerCapture(e.pointerId);pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});drag={...view,x0:e.clientX,y0:e.clientY};svg.classList.add('dragging')});svg.addEventListener('pointermove',e=>{if(!pointers.has(e.pointerId))return;if(tap&&Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>6)tap.valid=false;const prev=pointers.get(e.pointerId);pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});if(pointers.size===2){const other=[...pointers].find(([k])=>k!==e.pointerId)[1],before=Math.hypot(prev.x-other.x,prev.y-other.y),after=Math.hypot(e.clientX-other.x,e.clientY-other.y),r=svg.getBoundingClientRect();if(before>0&&after>0)zoom(before/after,((e.clientX+other.x)/2-r.left)/r.width,((e.clientY+other.y)/2-r.top)/r.height)}else{view.x-=(e.clientX-prev.x)*view.w/svg.clientWidth;view.y-=(e.clientY-prev.y)*view.h/svg.clientHeight;updateView()}});function endPointer(e){if(!pointers.has(e.pointerId))return;const click=e.type==='pointerup'&&tap?.valid&&tap.id===e.pointerId&&pointers.size===1&&Math.hypot(e.clientX-tap.x,e.clientY-tap.y)<=6;pointers.delete(e.pointerId);if(!pointers.size){drag=null;tap=null;svg.classList.remove('dragging')}if(click){const matrix=svg.getScreenCTM();if(matrix){const pt=new DOMPoint(e.clientX,e.clientY).matrixTransform(matrix.inverse());openScout(pt.x,pt.y)}}}svg.addEventListener('pointerup',endPointer);svg.addEventListener('pointercancel',endPointer);svg.addEventListener('keydown',e=>{const pan=view.w*.1;if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','+','=','-'].includes(e.key)){e.preventDefault();if(e.key==='ArrowUp')view.y-=pan;if(e.key==='ArrowDown')view.y+=pan;if(e.key==='ArrowLeft')view.x-=pan;if(e.key==='ArrowRight')view.x+=pan;if(e.key==='+'||e.key==='=')zoom(.7);if(e.key==='-')zoom(1.42);updateView()}});
-$('entryStand').innerHTML=[...D.stands].sort((a,b)=>a.name.localeCompare(b.name)).map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('');
-function syncType(){const harvest=$('entryType').value==='harvest';$('hoursLabel').hidden=harvest;$('seenLabel').hidden=harvest;$('reasonLabel').hidden=harvest;$('entryReason').disabled=harvest;$('entryHours').disabled=harvest;$('entrySeen').disabled=harvest;$('entryHarvest').min=harvest?1:0;if(harvest&&Number($('entryHarvest').value)<1)$('entryHarvest').value=1;$('entryHint').textContent=harvest?'Historical harvest with unknown effort. Counts toward harvest totals and a capped ranking bonus, not success rates.':'One record = one sit for this species. Count all animals seen, including harvested animals. Enter 0 if none were seen, or leave blank if unknown. Sightings count even outside legal shooting hours.'}
-function openEntry(type,stand,sp,r=null){editing=r?.id??null;$('entryForm').reset();$('entryTitle').textContent=r?'Edit record':type==='harvest'?'Add historical harvest':'Log a hunt';$('entryStand').value=stand||D.stands[0].id;$('entrySpecies').value=sp;$('entryDate').value=r?.date||dateNow();$('entryType').value=type;$('entryHours').value=r?.hours??'';$('entrySeen').value=r?.seen??'';$('entryHarvest').value=r?.harvest??(type==='harvest'?1:0);$('entryNotes').value=r?.notes??'';syncType();$('entryDialog').showModal()}
-$('entryType').onchange=syncType;$('entryReason').onchange=()=>{const reason=$('entryReason').value;if(!reason)return;const notes=$('entryNotes'),addition='No-shot reason: '+reason+'.';const next=[notes.value.trim(),addition].filter(Boolean).join('\n');if(next.length<=1000)notes.value=next;else toast('Notes are full; shorten notes before adding a reason.');$('entryReason').value='';};$('entryForm').onsubmit=async e=>{e.preventDefault();const type=$('entryType').value,id=editing||(globalThis.crypto?.randomUUID?.()??`${Date.now()}-${Math.random().toString(36).slice(2)}`);let r={id,stand:$('entryStand').value,species:$('entrySpecies').value,date:$('entryDate').value,type,hours:type==='hunt'&&$('entryHours').value!==''?Number($('entryHours').value):null,seen:type==='hunt'&&$('entrySeen').value!==''?Number($('entrySeen').value):null,harvest:Number($('entryHarvest').value),notes:$('entryNotes').value.trim(),updated:Date.now()};if(!validate(r)){toast('Please check the record fields.');return}if(r.seen!=null&&r.seen<r.harvest){toast('Animals seen must include animals harvested.');return}if(busy)return;busy=true;const submit=$('entryForm').querySelector('[type=submit]');submit.disabled=true;try{const saved=await cloud.write(r,editing!==null);logs=logs.filter(x=>x.id!==id);logs.push(saved);$('entryDialog').close();scoutPoint=null;campSelected=false;selected=r.stand;$('popupTabs').hidden=false;$('popKicker').textContent='STAND DETAILS';species=r.species;$('popup').hidden=false;render();status('Saved to shared database');toast('Record saved. Rankings updated.')}catch(err){toast('Save failed: '+err.message)}finally{busy=false;submit.disabled=false}};
-// Full-page hunt records, with combined filters. No database/schema changes.
-const historyFilterIds=['historySpecies','historyStand','historyYear','historyHunter','historyType'];
-function fillFilter(id,all,items){const el=$(id),old=el.value;el.replaceChildren(new Option(all,'all'),...items.map(([value,label])=>new Option(label,value)));el.value=[...el.options].some(o=>o.value===old)?old:'all'}
-function historyRows(){const [sp,stand,year,hunter,type]=historyFilterIds.map(id=>$(id).value),q=$('historyQuery').value.trim().toLowerCase();return logs.filter(r=>(sp==='all'||r.species===sp)&&(stand==='all'||r.stand===stand)&&(year==='all'||r.date.slice(0,4)===year)&&(hunter==='all'||r.owner_id===hunter)&&(type==='all'||r.type===type)&&(!q||String(r.notes??'').toLowerCase().includes(q))).sort((a,b)=>b.date.localeCompare(a.date)||b.updated-a.updated)}
-function renderHistory(){
- fillFilter('historyStand','All stands',[...D.stands].sort((a,b)=>a.name.localeCompare(b.name)).map(s=>[s.id,s.name]));
- fillFilter('historyYear','All years',[...new Set(logs.map(r=>r.date.slice(0,4)))].sort().reverse().map(y=>[y,y]));
- const hunters=new Set([...Object.keys(cloud.names),...logs.map(r=>r.owner_id).filter(Boolean)]);fillFilter('historyHunter','All hunters',[...hunters].map(id=>[id,(cloud.names[id]||'Former member '+id.slice(0,8))+(id===cloud.user.id?' (you)':'')]).sort((a,b)=>a[1].localeCompare(b[1])));
- const rows=historyRows(), sits=rows.filter(r=>r.type==='hunt'), knownSeen=rows.filter(r=>r.seen!=null),knownHours=sits.filter(r=>r.hours!=null),seen=knownSeen.reduce((t,r)=>t+r.seen,0),hours=knownHours.reduce((t,r)=>t+r.hours,0),harvest=rows.reduce((t,r)=>t+r.harvest,0);
- $('historyTotals').innerHTML=stat('Matching records',rows.length)+stat('Completed sits',sits.length)+stat('Animals seen',knownSeen.length?seen:'—',knownSeen.length+' records with counts')+stat('Harvested',harvest)+stat('Known hours',knownHours.length?Number(hours.toFixed(2)):'—',knownHours.length+' sits with hours');
- $('historyStatus').textContent=`Showing ${rows.length} of ${logs.length} records · newest first`;
- $('historyList').innerHTML=rows.length?rows.map(r=>`<tr><td data-label="Date">${esc(r.date)}</td><td data-label="Hunter">${esc(cloud.names[r.owner_id]||'Camp member')}${r.owner_id===cloud.user.id?' (you)':''}</td><td data-label="Stand / species"><strong>${esc(byId.get(r.stand).name)}</strong><small>${r.species==='deer'?'Deer':'Black bear'}</small></td><td data-label="Type">${r.type==='hunt'?'Sit':'Historical harvest'}</td><td data-label="Hours">${r.hours??'—'}</td><td data-label="Seen">${r.seen??'—'}</td><td data-label="Harvested">${r.harvest}</td><td data-label="Notes" class="record-notes">${esc(r.notes||'—')}</td><td data-label="Actions"><div class="history-row-actions">${canEdit(r)?`<button type="button" data-edit="${esc(r.id)}">Edit</button><button type="button" data-delete="${esc(r.id)}">Delete</button>`:'<span class="muted">View only</span>'}</div></td></tr>`).join(''):'<tr><td colspan="9" class="empty">No records match the selected filters.</td></tr>';
+function imageryUrl() {
+    const anchor = D.camp || D.stands[0],
+        p = toUTM(anchor.latitude, anchor.longitude),
+        x = Math.round(p.easting - anchor.x),
+        y = Math.round(p.northing + anchor.y);
+    if (anchor.latitude < 0 || p.zone !== 17)
+        throw Error('Unsupported atlas coordinate zone');
+    const params = new URLSearchParams({
+        bbox: [x, y - D.height, x + D.width, y].join(','),
+        bboxSR: '26917',
+        imageSR: '26917',
+        size: [Math.round(D.width * .8), Math.round(D.height * .8)].join(','),
+        format: 'jpg',
+        transparent: 'false',
+        f: 'image'
+    });
+    return 'https://ws.lioservices.lrc.gov.on.ca/arcgis2/rest/services/LIO_Imagery/Ontario_Imagery_Web_Map_Service/MapServer/export?' + params;
 }
-function closeMenu(){if($('navMenu').open)$('navMenu').close()}
-function showPage(page){closeMenu();const history=page==='history';$('mapPage').hidden=history;$('historyPage').hidden=!history;$('historyBtn').setAttribute('aria-current',history?'page':'false');$('mapNav').setAttribute('aria-current',history?'false':'page');if(history){renderHistory();$('historyHeading').focus()}else{requestAnimationFrame(()=>{if(!$('mapPage').hidden){resetView();$('toggleRankings').focus()}})}window.scrollTo(0,0)}
-$('menuToggle').onclick=()=>{$('navMenu').showModal();$('menuToggle').setAttribute('aria-expanded','true')};$('navMenu').addEventListener('close',()=>$('menuToggle').setAttribute('aria-expanded','false'));$('navMenu').addEventListener('click',e=>{if(e.target!==$('navMenu'))return;const r=$('navMenu').getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)closeMenu()});
-$('historyBtn').onclick=()=>showPage('history');$('mapNav').onclick=$('backToMap').onclick=()=>showPage('map');$('navPlanner').onclick=()=>{showPage('map');$('plannerDialog').showModal()};$('navMethod').onclick=()=>{closeMenu();$('methodDialog').showModal()};
-function setRankings(show){$('rankSidebar').hidden=!show;$('dashboard').classList.toggle('rankings-hidden',!show);$('toggleRankings').setAttribute('aria-expanded',String(show));$('toggleRankings').title=show?'Hide stand rankings':'Show stand rankings';try{localStorage.setItem('eagle-rankings-visible',String(show))}catch{}}
-try{setRankings(localStorage.getItem('eagle-rankings-visible')==='true')}catch{setRankings(false)}
-$('toggleRankings').onclick=()=>setRankings($('rankSidebar').hidden);$('hideRankings').onclick=()=>{setRankings(false);$('toggleRankings').focus()};
-for(const id of historyFilterIds)$(id).onchange=renderHistory;$('historyQuery').oninput=renderHistory;$('resetHistory').onclick=()=>{for(const id of historyFilterIds)$(id).value='all';$('historyQuery').value='';renderHistory()};$('recordsRefresh').onclick=refreshRecords;$('newEntry').onclick=()=>openEntry('hunt',$('historyStand').value==='all'?null:$('historyStand').value,$('historySpecies').value==='all'?species:$('historySpecies').value);
-$('historyList').addEventListener('click',async e=>{let b=e.target.closest('button');if(!b)return;if(b.dataset.edit){const r=logs.find(x=>x.id===b.dataset.edit);if(r&&canEdit(r))openEntry(r.type,r.stand,r.species,r)}if(b.dataset.delete&&!busy&&canEdit(logs.find(x=>x.id===b.dataset.delete)||{})&&confirm('Delete this record from the shared camp log?')){busy=true;try{await cloud.remove(b.dataset.delete);logs=logs.filter(x=>x.id!==b.dataset.delete);render();toast('Record deleted.')}catch(err){toast('Delete failed: '+err.message)}finally{busy=false}}});$('methodBtn').onclick=()=>$('methodDialog').showModal();document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>$(b.dataset.close).close());
-$('exportBtn').onclick=()=>{closeMenu();const blob=new Blob([JSON.stringify({format:'eagle-lake-hunts',version:1,records:logs},null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`eagle-lake-hunts-${dateNow()}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);toast('Log exported.')};$('importBtn').onclick=()=>{closeMenu();$('importFile').click()};$('importFile').onchange=async e=>{try{let f=e.target.files[0];if(!f)return;if(f.size>10_000_000)throw Error('File exceeds 10 MB');const j=JSON.parse(await f.text());if(j.format!=='eagle-lake-hunts'||j.version!==1||!Array.isArray(j.records)||j.records.some(r=>!validate(r)))throw Error('Not a valid Eagle Lake log');if(busy)throw Error('Another operation is running');if(!confirm('Import missing records as your own? Existing records will not change.'))return;busy=true;try{const result=await cloud.importNew(j.records);logs=(await cloud.list()).filter(r=>byId.has(r.stand));render();toast(`Imported ${result} new record(s).`)}finally{busy=false}}catch(err){toast(`Import failed: ${err.message}`)}finally{e.target.value=''}};
+let imageryReady = false, imageryLoading = false, imageryElement = null, imageryTimer;
+
+function applyBasemap() {
+    const kind = $('basemapSelector').value, show = kind === 'aerial' || kind === 'hybrid';
+    $('baseLayer').style.display = kind === 'none' || (kind === 'aerial' && imageryReady) ? 'none' : '';
+    $('imageryLayer').style.display = show && imageryReady ? '' : 'none';
+    $('imageryLayer').style.opacity = kind === 'hybrid' ? '0.60' : '1';
+    $('imageryCredit').hidden = !(show && imageryReady);
+    $('imageryStatus').textContent = show ? (imageryReady ? '' : imageryLoading ? 'Loading Ontario aerial imagery…' : 'Aerial imagery unavailable; terrain shown.') : ' ';
+}
+
+function loadImagery() {
+    if (imageryReady || imageryLoading)
+        return;
+    imageryLoading = true;
+    let url;
+    try {
+        url = imageryUrl();
+    }
+    catch (err) {
+        imageryLoading = false;
+        applyBasemap();
+        return;
+    }
+    const img = element('image', {
+        width: D.width, height: D.height, preserveAspectRatio: 'none', 'pointer-events': 'none'
+    }, $('imageryLayer'));
+    imageryElement = img;
+    function finish(ok) {
+        if (imageryElement !== img || !imageryLoading)
+            return;
+        clearTimeout(imageryTimer);
+        imageryLoading = false;
+        imageryReady = ok;
+        if (!ok) {
+            img.remove();
+            imageryElement = null;
+        }
+        applyBasemap();
+    }
+    img.addEventListener('load', () => finish(true), { once: true });
+    img.addEventListener('error', () => finish(false), { once: true });
+    imageryTimer = setTimeout(() => finish(false), 25000);
+    img.setAttribute('href', url);
+}
+$('basemapSelector').onchange = () => {
+    if (['aerial', 'hybrid'].includes($('basemapSelector').value))
+        loadImagery();
+    applyBasemap();
+};
+
+// Stand details and map selection
+
+function openStand(id, move) {
+    scoutPoint = null;
+    campSelected = false;
+    selected = id;
+    $('popupTabs').hidden = false;
+    $('popKicker').textContent = 'STAND DETAILS';
+    $('popup').hidden = false;
+    render();
+    requestAnimationFrame(() => {
+        if (selected === id)
+            center(byId.get(id));
+    });
+}
+
+function closeStand() {
+    selected = null;
+    scoutPoint = null;
+    campSelected = false;
+    $('popup').hidden = true;
+    render();
+}
+
+function render() {
+    const { values, pool } = calc(species);
+    $('logCount').textContent = logs.length;
+    $('heatLink').href = cloud.assets[species === 'deer' ? 'deer_rut.png' : 'black_bear_fall.png'];
+    document.querySelectorAll('[data-species]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.species === species)));
+    const q = $('search').value.trim().toLowerCase(), list = $('standList');
+    list.innerHTML = values.filter(v => v.s.name.toLowerCase().includes(q)).map(v => `<button class="standrow ${selected === v.s.id ? 'selected' : ''}" data-stand="${v.s.id}"><span class="rank" style="color:${color(v)}">${v.rank ?? '—'}</span><span class="name">${esc(v.s.name)}<small>${v.a.n} sit${v.a.n !== 1 ? 's' : ''} · ${v.a.seen} seen · ${v.a.total} harvested</small></span><span class="score">${v.base == null ? '—' : (mode !== 'adaptive' ? v.base * 100 : v.index).toFixed(1)}</span></button>`).join('') || '<div class="empty">No matching stands.</div>';
+    renderMarkers(values);
+    if (selected)
+        renderPopup(values.find(v => v.s.id === selected), pool);
+    else if (scoutPoint)
+        renderScout();
+    else if (campSelected)
+        renderCamp();
+    if (!$('historyPage').hidden)
+        renderHistory();
+}
+const stat = (name, value, note = '') => `<div class="stat"><span>${esc(name)}</span><strong>${esc(value)}</strong>${note ? `<small>${esc(note)}</small>` : ''}</div>`;
+
+function feature(n, v) {
+    return `<div class="feature"><span>${esc(n)}</span><strong>${v == null ? '—' : `${v.toFixed(1)}%`}</strong><div class="bar"><i style="width:${clamp(v ?? 0, 0, 100)}%"></i></div></div>`;
+}
+
+function forestMetrics(f, local = false) {
+    if (!f)
+        return '';
+    const fmt = (v, s = '', digits = 1) => v == null ? '—' : Number(v).toFixed(digits) + s;
+    const delta = v => v == null ? '—' : (v > 0 ? '+' : '') + Number(v).toFixed(1);
+    return `<div class="subhead">Updated forest & terrain · ${local ? 'selected grid cell' : '75 m dry-land area'}</div><div class="statgrid">${stat('2025 canopy closure', fmt(f.closure_2025, '%'), 'SCANFI · 30 m native')}${stat('2010 canopy closure', fmt(f.closure_2010, '%'), 'SCANFI · 30 m native')}${stat('Canopy change', delta(f.closure_change), 'Percentage points · 2010–2025')}${stat('2025 estimated height', fmt(f.height_2025, ' m'), 'SCANFI · 30 m native')}${stat('2025 estimated forest age', fmt(f.age_2025, ' yr', 0), 'SCANFI · 30 m native')}${stat('2019 LiDAR elevation', fmt(f.elev_2019, ' m'), '10 m average · at location')}${stat('2019 LiDAR mean canopy height', fmt(f.height_2019, ' m'), '0.5 m source averaged to 10 m')}${stat('2019 area with vegetation ≥ 2 m', fmt(f.tall_2019, '%'), 'Height threshold, not crown closure')}${stat('SCANFI broadleaf species cover', fmt(f.broadleaf_2025, '%'), '2025 estimate')}${stat('SCANFI height change', delta(f.height_change) + ' m', '2010–2025')}</div><p class="hint">V4 uses updated terrain and forest structure alongside the original V3 model. Changes in satellite estimates do not prove logging or current food production. LiDAR height does not measure understory density.</p>`;
+}
+
+// Collapsible details and stand history
+const panelSectionState = new Map();
+
+function sectionizePanel(firstTitle = 'Overview') {
+    const body = $('popBody'),
+        nodes = [...body.childNodes],
+        fragment = document.createDocumentFragment();
+    let detail, content;
+    function start(title) {
+        detail = document.createElement('details');
+        detail.className = 'detail-section';
+        detail.open = panelSectionState.has(title) ? panelSectionState.get(title) : ['Overview', 'Stand overview', 'Hunting history · all years', 'Recorded hunts · all species'].includes(title);
+        const summary = document.createElement('summary');
+        summary.textContent = title;
+        detail.append(summary);
+        content = document.createElement('div');
+        content.className = 'detail-content';
+        detail.append(content);
+        detail.addEventListener('toggle', e => {
+            if (e.currentTarget.isConnected)
+                panelSectionState.set(title, e.currentTarget.open);
+        });
+        fragment.append(detail);
+    }
+    start(firstTitle);
+    for (const node of nodes) {
+        if (node.nodeType === 1 && node.classList.contains('subhead'))
+            start(node.textContent);
+        else
+            content.append(node);
+    }
+    body.replaceChildren(fragment);
+}
+
+function standRecords(s) {
+    const rows = logs.filter(r => r.stand === s.id).sort((a, b) => b.date.localeCompare(a.date) || b.updated - a.updated);
+    return `<div class="subhead">Recorded hunts · all species</div>${rows.length ? `<p class="hint">${rows.length} record${rows.length === 1 ? '' : 's'} from this stand · newest first · both species</p><div class="stand-records">${rows.map(r => `<article class="stand-record"><div class="record-heading"><strong>${esc(r.date)}</strong><span>${r.species === 'deer' ? 'Deer' : 'Black bear'}</span></div><div class="muted">${esc(cloud.names[r.owner_id] || 'Camp member')} · ${esc(outcomeLabel(r))}</div><div class="record-counts"><span>Hours <strong>${r.hours ?? '—'}</strong></span><span>Seen <strong>${r.seen ?? '—'}</strong></span><span>Harvested <strong>${r.harvest}</strong></span></div>${r.notes ? `<p class="record-notes">${esc(r.notes)}</p>` : ''}${canEdit(r) ? `<div class="history-row-actions"><button type="button" data-edit="${esc(r.id)}">Edit</button><button type="button" data-delete="${esc(r.id)}">Delete</button></div>` : ''}</article>`).join('')}</div>` : `<div class="stand-empty"><svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 16c2-3 6-3 8 0"/><circle cx="9" cy="9" r=".6" fill="currentColor"/><circle cx="15" cy="9" r=".6" fill="currentColor"/></svg><strong>no hunts here</strong><span>Log a hunt to get started.</span></div>`}`;
+}
+$('popBody').addEventListener('click', async (e) => {
+    const b = e.target.closest('button[data-edit],button[data-delete]');
+    if (!b)
+        return;
+    const r = logs.find(x => x.id === (b.dataset.edit || b.dataset.delete));
+    if (!r || !canEdit(r))
+        return;
+    if (b.dataset.edit) {
+        openEntry(r.type, r.stand, r.species, r);
+        return;
+    }
+    if (busy || !confirm('Delete this record from the shared camp log?'))
+        return;
+    busy = true;
+    try {
+        await cloud.remove(r.id);
+        logs = logs.filter(x => x.id !== r.id);
+        render();
+        toast('Record deleted.');
+    }
+    catch (err) {
+        toast('Delete failed: ' + err.message);
+    }
+    finally {
+        busy = false;
+    }
+});
+
+function renderPopup(v, pool) {
+    const s = v.s, a = v.a, baseRank = s[species + '_' + modelKey() + '_rank'];
+    $('popName').textContent = s.name;
+    $('popLocation').textContent = `${s.latitude.toFixed(6)}, ${s.longitude.toFixed(6)} · ${baseRank ? modelKey().toUpperCase() + ' habitat rank #' + baseRank : 'Insufficient model coverage'}`;
+    const factors = [['Terrain & water', s[species + '_v2_recomputed']], ['Mast potential', s.mast_proxy], ['Protective cover', s.cover_proxy], ['Forest transition / browse', species === 'deer' ? s.edge_proxy : Math.max(s.edge_proxy ?? 0, s.browse_proxy ?? 0)]];
+    let notice = s[species + '_' + modelKey()] == null ? 'Insufficient eligible terrain coverage; no habitat rank. Logs are still supported.' : s.inside_parcel_fraction === 0 ? 'This stand is outside the mapped property outline.' : null;
+    const displayed = mode !== 'adaptive' ? v.base == null ? '—' : (v.base * 100).toFixed(1) : v.index == null ? '—' : v.index.toFixed(1);
+    $('popBody').innerHTML = `${notice ? `<div class="notice">${esc(notice)}</div>` : ''}<div class="statgrid">${stat('Current rank', v.rank == null ? '—' : `#${v.rank}`, mode === 'legacy' ? 'Original V3' : mode === 'habitat' ? 'V4 habitat' : 'V4 + history')}${stat('Current index', displayed, 'Relative score / 100')}${stat('Estimated encounter rate', pct(v.expectedEncounter), a.encounterN ? 'Smoothed estimate' : 'No known encounter results')}${stat('Observed encounter rate', pct(v.observedEncounter), a.encounterN ? `${a.hits} of ${a.encounterN} known-result sits` : 'No known encounter results')}${stat('Expected harvest success', pct(v.expected), a.n ? 'Smoothed estimate' : 'No stand effort logged')}${stat('Observed harvest success', pct(v.observed), a.n ? `${a.successful} of ${a.n} sits` : 'No hunts logged')}</div><div class="subhead">Hunting history · all years</div><div class="statgrid">${stat('Hunts logged', a.n)}${stat('Animals seen (recorded counts)', a.seen, a.knownSeen ? `${a.knownSeen} sits with known counts` : 'No counts recorded')}${stat('Animals harvested', a.total, a.historic ? `${a.historic} with unknown effort` : '')}${stat('Sightings / recorded sit', a.knownSeen ? (a.seen / a.knownSeen).toFixed(2) : '—', a.knownSeen ? `${a.knownSeen} sits with known counts` : 'No counts recorded')}${stat('Harvests / 10 hours', a.hours ? (10 * a.hourHarvest / a.hours).toFixed(2) : '—', a.hours ? `${a.hours.toFixed(1)} recorded hours` : 'No hours logged')}</div><p class="hint">Sightings count even when no shot is taken. Enter zero only if you saw none; leave unknown counts blank. Harvest-only records affect rank slightly but not rates.</p>${standRecords(s)}<div class="subhead">Habitat model comparison</div><div class="statgrid">${stat('V4 habitat index', num(s[species + '_v4']), s[species + '_v4_rank'] ? `Rank #${s[species + '_v4_rank']}` : 'Not scored')}${stat('Original V3 index', num(s[species + '_v3']), s[species + '_v3_rank'] ? `Rank #${s[species + '_v3_rank']}` : 'Not scored')}${stat('Updated terrain proxy', num(s[species + '_terrain_v4']))}${stat('Updated forest structure proxy', num(s.structure_v4))}</div><div class="subhead">Original V3 factors</div>${factors.map(([n, f]) => feature(n, f == null ? null : f * 100)).join('')}${feature('American beech', s.beech_pct)}${feature('Red oak', s.oak_pct)}${feature('Conifer composition', s.conifer_pct)}${feature('Canopy closure', s.canopy_pct)}<p class="hint">2009 forest inventory · 75 m radius · ${pct(s.eligible_75m_fraction)} eligible dry-land coverage. Habitat indices are not probabilities. ${mode === 'adaptive' && a.encounterN ? `Rank adjustment: ${v.adjust >= 0 ? '+' : ''}${v.adjust.toFixed(1)} points from encounter results. ` : ''}${mode === 'adaptive' && v.bonus ? `Historical bonus: +${v.bonus} points.` : ''}</p>${forestMetrics(s.forest_update)}${regionalMetrics(species)}`;
+    sectionizePanel('Stand overview');
+    $('popBody').insertAdjacentHTML('afterbegin', `<div class="popactions"><button class="primary" id="logSit">+ Log hunt</button></div>`);
+    $('logSit').onclick = () => openEntry('hunt', s.id, species);
+}
+
+// Scouting grid and location assessment
+const scoutFields = {};
+
+function gridValue(name, x, y) {
+    const grid = D.scout;
+    if (!grid || !grid.fields[name])
+        return null;
+    const c = Math.floor(x / grid.step), r = Math.floor(y / grid.step);
+    if (c < 0 || r < 0 || c >= grid.cols || r >= grid.rows)
+        return null;
+    const f = grid.fields[name];
+    if (!scoutFields[name]) {
+        const bytes = Uint8Array.from(atob(f.data), ch => ch.charCodeAt(0));
+        scoutFields[name] = new DataView(bytes.buffer);
+    }
+    const q = scoutFields[name].getInt16(2 * (r * grid.cols + c), true);
+    return q === -32768 ? null : q / f.scale;
+}
+
+function openCamp() {
+    selected = null;
+    scoutPoint = null;
+    campSelected = true;
+    $('popup').hidden = false;
+    render();
+}
+
+function renderCamp() {
+    const c = D.camp;
+    $('popKicker').textContent = 'CAMP REFERENCE';
+    $('popName').textContent = c.name;
+    $('popLocation').textContent = `${c.latitude.toFixed(6)}, ${c.longitude.toFixed(6)}`;
+    $('popupTabs').hidden = true;
+    $('popBody').innerHTML = '<p class="hint">Original iHunter camp waypoint. Reference only: not ranked and not available for logging hunts.</p>';
+}
+
+function openScout(x, y) {
+    if (x < 0 || y < 0 || x >= D.width || y >= D.height)
+        return;
+    selected = null;
+    campSelected = false;
+    scoutPoint = { x, y };
+    $('popup').hidden = false;
+    render();
+}
+
+function renderScout() {
+    const { x, y } = scoutPoint,
+        g = n => gridValue(n, x, y),
+        land = g('land'),
+        coverage = g('coverage'),
+        elev = g('elevation'),
+        slope = g('slope'),
+        relief = g('relief'),
+        canopy = g('canopy'),
+        age = g('age'),
+        beech = g('beech'),
+        oak = g('oak'),
+        conifer = g('conifer'),
+        wet = g('wet_distance'),
+        water = g('water_distance'),
+        inside = g('inside'),
+        dist = D.camp ? Math.hypot(x - D.camp.x, y - D.camp.y) : null;
+    $('popKicker').textContent = 'SCOUT A LOCATION';
+    $('popName').textContent = 'Potential stand location';
+    $('popLocation').textContent = inside === 1 ? 'Within mapped property (not a legal boundary)' : inside === 0 ? 'Outside mapped property' : 'Outside mapped data';
+    $('popupTabs').hidden = false;
+    const format = (v, suffix = '', digits = 0) => v == null ? '—' : v.toFixed(digits) + suffix;
+    if (!D.scout) {
+        $('popBody').innerHTML = '<div class="notice">Scouting data not installed. Replace map-data.json in private storage.</div>';
+        return;
+    }
+    const score = land === 2 || land === 3 || !elev && elev !== 0 || land === 0 ? null : g(mode === 'legacy' ? species : species + '_v4'),
+        standScores = D.stands.map(s => s[species + '_' + modelKey()]).filter(v => v != null),
+        higher = score == null ? null : standScores.filter(v => v > score).length,
+        median = [...standScores].sort((a, b) => a - b)[Math.floor(standScores.length / 2)],
+        upper = [...standScores].sort((a, b) => a - b)[Math.floor(standScores.length * .75)];
+    let assessment = score == null ? 'Not enough suitable data to assess this point' : score >= upper ? 'Promising relative habitat' : score >= median ? 'Moderate relative habitat' : 'Lower relative habitat';
+    if (land === 2)
+        assessment = 'Mapped wetland — dry-land model not applicable';
+    if (land === 3)
+        assessment = 'Mapped open water — not a stand site';
+    const loc = {
+        0: 'Unknown', 1: 'Forest', 2: 'Wetland', 3: 'Open water', 4: 'Other mapped land'
+    }[land] || 'Unknown';
+    $('popBody').innerHTML = `<div class="notice"><strong>${esc(assessment)}</strong><br>${score == null ? 'No habitat rank assigned.' : `Habitat only: ${higher} of ${standScores.length} scored stands have a higher ${modelKey().toUpperCase()} index.`}</div><div class="statgrid">${stat('Habitat index', score == null ? '—' : (score * 100).toFixed(1), '75 m neighbourhood / 100')}${stat('Eligible coverage', pct(coverage), '75 m neighbourhood')}${stat('Elevation', format(elev, ' m', 1), 'Original terrain grid')}${stat('Slope', format(slope, '°', 1), 'Smoothed terrain')}${stat('Relative elevation', format(relief, ' m', 1), 'Compared with surrounding terrain')}${stat('Distance from BDHC', format(dist, ' m'))}${stat('Mapped land', loc)}${stat('Distance to wetland', format(wet, ' m'))}${stat('Distance to mapped water / stream', format(water, ' m'))}${stat('Forest age in 2009', format(age, ' yr'))}</div><div class="subhead">Local forest inventory · 2009</div>${feature('Canopy closure', canopy)}${feature('American beech', beech)}${feature('Red oak', oak)}${feature('Conifer composition', conifer)}<p class="hint">Forest percentages describe the inventory polygon at the selected grid cell, not the current tree cover. No recent aerial imagery, actual mast crop, access, wind, legal ownership or shooting safety assessed. The score uses habitat only; no hunt records are attributed to this point.</p>${D.forestUpdateVersion ? forestMetrics(Object.fromEntries(['closure_2025', 'closure_2010', 'closure_change', 'height_2025', 'age_2025', 'elev_2019', 'height_2019', 'tall_2019', 'broadleaf_2025', 'height_change'].map(n => [n, g(n)])), true) : ''}${regionalMetrics(species)}`;
+    const proposal = planResults[planSelected];
+    if (proposal && Math.hypot(proposal.x - x, proposal.y - y) < 1)
+        $('popBody').insertAdjacentHTML('afterbegin', plannerDetails(proposal, planSelected));
+    sectionizePanel('Overview');
+}
+
+function regionalMetrics(sp) {
+    const reg = D.regional, rows = reg?.series?.[sp] || [];
+    if (!rows.length)
+        return '';
+    const last = rows[rows.length - 1];
+    return `<div class="subhead">Regional context · WMU ${reg.wmu}</div><div class="statgrid">${stat(last.year + ' harvest', last.harvest.toLocaleString())}${stat('Active hunters', last.hunters.toLocaleString())}${stat('Harvests / 100 hunters', (100 * last.harvest / last.hunters).toFixed(1), 'All reported seasons')}</div><details><summary>Historical regional harvests</summary><div class="statgrid">${rows.slice().reverse().map(r => stat(String(r.year), r.harvest.toLocaleString(), `${(100 * r.harvest / r.hunters).toFixed(1)} per 100 hunters`)).join('')}</div></details><p class="hint">WMU assignment provisional. Regional harvest-to-hunter ratios are not stand encounter probabilities and do not alter rankings. Ontario hunting activity and harvest data.</p>`;
+}
+
+function setSpecies(sp) {
+    species = sp;
+    render();
+}
+$('speciesToggle').addEventListener('click', e => {
+    const b = e.target.closest('[data-species]');
+    if (b)
+        setSpecies(b.dataset.species);
+});
+$('popupTabs').addEventListener('click', e => {
+    const b = e.target.closest('[data-species]');
+    if (b)
+        setSpecies(b.dataset.species);
+});
+$('standList').addEventListener('click', e => {
+    const b = e.target.closest('[data-stand]');
+    if (b)
+        openStand(b.dataset.stand, true);
+});
+$('closePopup').onclick = closeStand;
+$('search').oninput = render;
+$('rankMode').onchange = e => {
+    mode = e.target.value;
+    render();
+};
+$('labelsToggle').onchange = updateView;
+document.querySelectorAll('[data-layer]').forEach(c => c.onchange = () => $(c.dataset.layer).style.display = c.checked ? '' : 'none');
+$('zoomIn').onclick = () => zoom(.7);
+$('zoomOut').onclick = () => zoom(1.42);
+$('resetMap').onclick = resetView;
+svg.addEventListener('wheel', e => {
+    e.preventDefault();
+    const r = svg.getBoundingClientRect();
+    zoom(e.deltaY < 0 ? .82 : 1.22, (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
+}, { passive: false });
+let pointers = new Map(), drag = null, tap = null;
+svg.addEventListener('pointerdown', e => {
+    if (e.target.closest('.standmarker') || e.button !== 0)
+        return;
+    if (pointers.size === 0)
+        tap = {
+            x: e.clientX, y: e.clientY, id: e.pointerId, valid: true
+        };
+    else if (tap)
+        tap.valid = false;
+    svg.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    drag = { ...view, x0: e.clientX, y0: e.clientY };
+    svg.classList.add('dragging');
+});
+svg.addEventListener('pointermove', e => {
+    if (!pointers.has(e.pointerId))
+        return;
+    if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 6)
+        tap.valid = false;
+    const prev = pointers.get(e.pointerId);
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 2) {
+        const other = [...pointers].find(([k]) => k !== e.pointerId)[1],
+            before = Math.hypot(prev.x - other.x, prev.y - other.y),
+            after = Math.hypot(e.clientX - other.x, e.clientY - other.y),
+            r = svg.getBoundingClientRect();
+        if (before > 0 && after > 0)
+            zoom(before / after, ((e.clientX + other.x) / 2 - r.left) / r.width, ((e.clientY + other.y) / 2 - r.top) / r.height);
+    }
+    else {
+        view.x -= (e.clientX - prev.x) * view.w / svg.clientWidth;
+        view.y -= (e.clientY - prev.y) * view.h / svg.clientHeight;
+        updateView();
+    }
+});
+
+function endPointer(e) {
+    if (!pointers.has(e.pointerId))
+        return;
+    const click = e.type === 'pointerup' && tap?.valid && tap.id === e.pointerId && pointers.size === 1
+        && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) <= 6;
+    pointers.delete(e.pointerId);
+    if (!pointers.size) {
+        drag = null;
+        tap = null;
+        svg.classList.remove('dragging');
+    }
+    if (click) {
+        const matrix = svg.getScreenCTM();
+        if (matrix) {
+            const pt = new DOMPoint(e.clientX, e.clientY).matrixTransform(matrix.inverse());
+            openScout(pt.x, pt.y);
+        }
+    }
+}
+svg.addEventListener('pointerup', endPointer);
+svg.addEventListener('pointercancel', endPointer);
+svg.addEventListener('keydown', e => {
+    const pan = view.w * .1;
+    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', '+', '=', '-'].includes(e.key)) {
+        e.preventDefault();
+        if (e.key === 'ArrowUp')
+            view.y -= pan;
+        if (e.key === 'ArrowDown')
+            view.y += pan;
+        if (e.key === 'ArrowLeft')
+            view.x -= pan;
+        if (e.key === 'ArrowRight')
+            view.x += pan;
+        if (e.key === '+' || e.key === '=')
+            zoom(.7);
+        if (e.key === '-')
+            zoom(1.42);
+        updateView();
+    }
+});
+$('entryStand').innerHTML = [...D.stands].sort((a, b) => a.name.localeCompare(b.name)).map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
+
+// Hunt entry and editing
+
+function syncType() {
+    const outcome = $('entryType').value;
+    const harvested = outcome === 'harvested';
+    $('harvestOnlyLabel').hidden = !harvested;
+    if (!harvested) $('entryHarvestOnly').checked = false;
+    const harvestOnly = harvested && $('entryHarvestOnly').checked;
+    $('hoursLabel').hidden = harvestOnly;
+    $('seenLabel').hidden = harvestOnly || outcome === 'nothing';
+    $('reasonLabel').hidden = outcome !== 'unable';
+    $('entryReason').disabled = outcome !== 'unable';
+    $('entryHours').disabled = harvestOnly;
+    $('entrySeen').disabled = harvestOnly || outcome === 'nothing';
+    $('harvestLabel').hidden = !harvested;
+    $('entryHarvest').disabled = !harvested;
+    $('entryHarvest').min = harvested ? 1 : 0;
+    if (harvested && Number($('entryHarvest').value) < 1) $('entryHarvest').value = 1;
+    if (!harvested) $('entryHarvest').value = 0;
+    if (outcome === 'nothing') $('entrySeen').value = 0;
+    if (['unable', 'missed'].includes(outcome) && $('entrySeen').value === '0') $('entrySeen').value = '';
+    $('entrySeen').min = ['unable', 'missed'].includes(outcome) ? 1 : 0;
+    $('entryHint').textContent = harvestOnly
+        ? 'Only the harvest is known. It counts toward harvest totals but not encounter or harvest rates.'
+        : outcome === 'nothing' ? 'This hunt records zero sightings and zero harvests.'
+        : ['unable', 'missed'].includes(outcome) ? 'This counts as an animal encounter, even if the exact number seen is unknown.'
+        : 'One record per hunt and species. Count all animals seen, including harvested animals. Leave unknown counts blank.';
+}
+
+function openEntry(type, stand, sp, r = null) {
+    editing = r?.id ?? null;
+    $('entryForm').reset();
+    $('entryTitle').textContent = r ? 'Edit record' : 'Log a hunt';
+    $('entryStand').value = stand || D.stands[0].id;
+    $('entrySpecies').value = sp;
+    $('entryDate').value = r?.date || dateNow();
+    const outcome = r ? huntOutcome(r) : (type === 'harvest' ? 'harvested' : '');
+    for (const key of ['seen_unknown', 'unknown']) {
+        const option = $('entryType').querySelector(`option[value="${key}"]`);
+        option.hidden = option.disabled = outcome !== key;
+    }
+    $('entryType').value = outcome;
+    $('entryHarvestOnly').checked = type === 'harvest';
+    $('entryHours').value = r?.hours ?? '';
+    $('entrySeen').value = r?.seen ?? '';
+    $('entryHarvest').value = r?.harvest ?? (type === 'harvest' ? 1 : 0);
+    $('entryNotes').value = r?.notes ?? '';
+    syncType();
+    $('entryDialog').showModal();
+}
+$('entryType').onchange = syncType;
+$('entryHarvestOnly').onchange = syncType;
+$('entryReason').onchange = () => {
+    const reason = $('entryReason').value;
+    if (!reason)
+        return;
+    const notes = $('entryNotes'), addition = 'No-shot reason: ' + reason + '.';
+    const next = [notes.value.trim(), addition].filter(Boolean).join('\n');
+    if (next.length <= 1000)
+        notes.value = next;
+    else
+        toast('Notes are full; shorten notes before adding a reason.');
+    $('entryReason').value = '';
+};
+$('entryForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const outcome = $('entryType').value,
+        type = outcome === 'harvested' && $('entryHarvestOnly').checked ? 'harvest' : 'hunt',
+        id = editing || (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`);
+    let r = {
+        id,
+        stand: $('entryStand').value,
+        species: $('entrySpecies').value,
+        date: $('entryDate').value,
+        type,
+        outcome: ['seen_unknown', 'unknown'].includes(outcome) ? null : outcome,
+        hours: type === 'hunt' && $('entryHours').value !== '' ? Number($('entryHours').value) : null,
+        seen: outcome === 'nothing' ? 0 : type === 'hunt' && $('entrySeen').value !== '' ? Number($('entrySeen').value) : null,
+        harvest: outcome === 'harvested' ? Number($('entryHarvest').value) : 0,
+        notes: $('entryNotes').value.trim(),
+        updated: Date.now()
+    };
+    if (!outcome || !validate(r)) {
+        toast('Please check the record fields.');
+        return;
+    }
+    if (r.seen != null && r.seen < r.harvest) {
+        toast('Animals seen must include animals harvested.');
+        return;
+    }
+    if (busy)
+        return;
+    busy = true;
+    const submit = $('entryForm').querySelector('[type=submit]');
+    submit.disabled = true;
+    try {
+        const saved = await cloud.write(r, editing !== null);
+        logs = logs.filter(x => x.id !== id);
+        logs.push(saved);
+        $('entryDialog').close();
+        scoutPoint = null;
+        campSelected = false;
+        selected = r.stand;
+        $('popupTabs').hidden = false;
+        $('popKicker').textContent = 'STAND DETAILS';
+        species = r.species;
+        $('popup').hidden = false;
+        render();
+        status('Saved to shared database');
+        toast('Record saved. Rankings updated.');
+    }
+    catch (err) {
+        toast('Save failed: ' + err.message);
+    }
+    finally {
+        busy = false;
+        submit.disabled = false;
+    }
+};
+
+// Searchable hunt history and navigation
+// Full-page hunt records, with combined filters. Outcome filters use the recorded outcome or a conservative legacy label.
+const historyFilterIds = ['historySpecies', 'historyStand', 'historyYear', 'historyHunter', 'historyType'];
+
+function fillFilter(id, all, items) {
+    const el = $(id), old = el.value;
+    el.replaceChildren(new Option(all, 'all'), ...items.map(([value, label]) => new Option(label, value)));
+    el.value = [...el.options].some(o => o.value === old) ? old : 'all';
+}
+
+function historyRows() {
+    const [sp, stand, year, hunter, type] = historyFilterIds.map(id => $(id).value),
+        q = $('historyQuery').value.trim().toLowerCase();
+    return logs.filter(r => (sp === 'all' || r.species === sp) && (stand === 'all' || r.stand === stand) && (year === 'all' || r.date.slice(0, 4) === year) && (hunter === 'all' || r.owner_id === hunter) && (type === 'all' || huntOutcome(r) === type) && (!q || String(r.notes ?? '').toLowerCase().includes(q))).sort((a, b) => b.date.localeCompare(a.date) || b.updated - a.updated);
+}
+
+function renderHistory() {
+    fillFilter('historyStand', 'All stands', [...D.stands].sort((a, b) => a.name.localeCompare(b.name)).map(s => [s.id, s.name]));
+    fillFilter('historyYear', 'All years', [...new Set(logs.map(r => r.date.slice(0, 4)))].sort().reverse().map(y => [y, y]));
+    const hunters = new Set([...Object.keys(cloud.names), ...logs.map(r => r.owner_id).filter(Boolean)]);
+    fillFilter('historyHunter', 'All hunters', [...hunters].map(id => [id, (cloud.names[id] || 'Former member ' + id.slice(0, 8)) + (id === cloud.user.id ? ' (you)' : '')]).sort((a, b) => a[1].localeCompare(b[1])));
+    const rows = historyRows(),
+        sits = rows.filter(r => r.type === 'hunt'),
+        knownSeen = rows.filter(r => r.seen != null),
+        knownHours = sits.filter(r => r.hours != null),
+        seen = knownSeen.reduce((t, r) => t + r.seen, 0),
+        hours = knownHours.reduce((t, r) => t + r.hours, 0),
+        harvest = rows.reduce((t, r) => t + r.harvest, 0);
+    $('historyTotals').innerHTML = stat('Matching records', rows.length) + stat('Hunts logged', sits.length) + stat('Animals seen', knownSeen.length ? seen : '—', knownSeen.length + ' records with counts') + stat('Harvested', harvest) + stat('Known hours', knownHours.length ? Number(hours.toFixed(2)) : '—', knownHours.length + ' sits with hours');
+    $('historyStatus').textContent = `Showing ${rows.length} of ${logs.length} records · newest first`;
+    $('historyList').innerHTML = rows.length ? rows.map(r => `<tr><td data-label="Date">${esc(r.date)}</td><td data-label="Hunter">${esc(cloud.names[r.owner_id] || 'Camp member')}${r.owner_id === cloud.user.id ? ' (you)' : ''}</td><td data-label="Stand / species"><strong>${esc(byId.get(r.stand).name)}</strong><small>${r.species === 'deer' ? 'Deer' : 'Black bear'}</small></td><td data-label="Outcome">${esc(outcomeLabel(r))}</td><td data-label="Hours">${r.hours ?? '—'}</td><td data-label="Seen">${r.seen ?? '—'}</td><td data-label="Harvested">${r.harvest}</td><td data-label="Notes" class="record-notes">${esc(r.notes || '—')}</td><td data-label="Actions"><div class="history-row-actions">${canEdit(r) ? `<button type="button" data-edit="${esc(r.id)}">Edit</button><button type="button" data-delete="${esc(r.id)}">Delete</button>` : '<span class="muted">View only</span>'}</div></td></tr>`).join('') : '<tr><td colspan="9" class="empty">No records match the selected filters.</td></tr>';
+}
+
+function closeMenu() {
+    if ($('navMenu').open)
+        $('navMenu').close();
+}
+
+function showPage(page) {
+    closeMenu();
+    const history = page === 'history';
+    $('mapPage').hidden = history;
+    $('historyPage').hidden = !history;
+    $('historyBtn').setAttribute('aria-current', history ? 'page' : 'false');
+    $('mapNav').setAttribute('aria-current', history ? 'false' : 'page');
+    if (history) {
+        renderHistory();
+        $('historyHeading').focus();
+    }
+    else {
+        requestAnimationFrame(() => {
+            if (!$('mapPage').hidden) {
+                resetView();
+                $('toggleRankings').focus();
+            }
+        });
+    }
+    window.scrollTo(0, 0);
+}
+$('menuToggle').onclick = () => {
+    $('navMenu').showModal();
+    $('menuToggle').setAttribute('aria-expanded', 'true');
+};
+$('navMenu').addEventListener('close', () => $('menuToggle').setAttribute('aria-expanded', 'false'));
+$('navMenu').addEventListener('click', e => {
+    if (e.target !== $('navMenu'))
+        return;
+    const r = $('navMenu').getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)
+        closeMenu();
+});
+$('historyBtn').onclick = () => showPage('history');
+$('mapNav').onclick = $('backToMap').onclick = () => showPage('map');
+$('navPlanner').onclick = () => {
+    showPage('map');
+    $('plannerDialog').showModal();
+};
+$('navMethod').onclick = () => {
+    closeMenu();
+    $('methodDialog').showModal();
+};
+
+function setRankings(show) {
+    $('rankSidebar').hidden = !show;
+    $('dashboard').classList.toggle('rankings-hidden', !show);
+    $('toggleRankings').setAttribute('aria-expanded', String(show));
+    $('toggleRankings').title = show ? 'Hide stand rankings' : 'Show stand rankings';
+    try {
+        localStorage.setItem('eagle-rankings-visible', String(show));
+    }
+    catch {
+    }
+}
+try {
+    setRankings(localStorage.getItem('eagle-rankings-visible') === 'true');
+}
+catch {
+    setRankings(false);
+}
+$('toggleRankings').onclick = () => setRankings($('rankSidebar').hidden);
+$('hideRankings').onclick = () => {
+    setRankings(false);
+    $('toggleRankings').focus();
+};
+for (const id of historyFilterIds)
+    $(id).onchange = renderHistory;
+$('historyQuery').oninput = renderHistory;
+$('resetHistory').onclick = () => {
+    for (const id of historyFilterIds)
+        $(id).value = 'all';
+    $('historyQuery').value = '';
+    renderHistory();
+};
+$('recordsRefresh').onclick = refreshRecords;
+$('newEntry').onclick = () => openEntry('hunt', $('historyStand').value === 'all' ? null : $('historyStand').value, $('historySpecies').value === 'all' ? species : $('historySpecies').value);
+$('historyList').addEventListener('click', async (e) => {
+    let b = e.target.closest('button');
+    if (!b)
+        return;
+    if (b.dataset.edit) {
+        const r = logs.find(x => x.id === b.dataset.edit);
+        if (r && canEdit(r))
+            openEntry(r.type, r.stand, r.species, r);
+    }
+    if (b.dataset.delete && !busy && canEdit(logs.find(x => x.id === b.dataset.delete) || {})
+        && confirm('Delete this record from the shared camp log?')) {
+        busy = true;
+        try {
+            await cloud.remove(b.dataset.delete);
+            logs = logs.filter(x => x.id !== b.dataset.delete);
+            render();
+            toast('Record deleted.');
+        }
+        catch (err) {
+            toast('Delete failed: ' + err.message);
+        }
+        finally {
+            busy = false;
+        }
+    }
+});
+$('methodBtn').onclick = () => $('methodDialog').showModal();
+document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => $(b.dataset.close).close());
+$('exportBtn').onclick = () => {
+    closeMenu();
+    const blob = new Blob([JSON.stringify({ format: 'eagle-lake-hunts', version: 1, records: logs }, null, 2)], { type: 'application/json' }),
+        url = URL.createObjectURL(blob),
+        a = document.createElement('a');
+    a.href = url;
+    a.download = `eagle-lake-hunts-${dateNow()}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast('Log exported.');
+};
+$('importBtn').onclick = () => {
+    closeMenu();
+    $('importFile').click();
+};
+$('importFile').onchange = async (e) => {
+    try {
+        let f = e.target.files[0];
+        if (!f)
+            return;
+        if (f.size > 10000000)
+            throw Error('File exceeds 10 MB');
+        const j = JSON.parse(await f.text());
+        if (j.format !== 'eagle-lake-hunts' || j.version !== 1 || !Array.isArray(j.records) || j.records.some(r => !validate(r)))
+            throw Error('Not a valid Eagle Lake log');
+        if (busy)
+            throw Error('Another operation is running');
+        if (!confirm('Import missing records as your own? Existing records will not change.'))
+            return;
+        busy = true;
+        try {
+            const result = await cloud.importNew(j.records);
+            logs = (await cloud.list()).filter(r => byId.has(r.stand));
+            render();
+            toast(`Imported ${result} new record(s).`);
+        }
+        finally {
+            busy = false;
+        }
+    }
+    catch (err) {
+        toast(`Import failed: ${err.message}`);
+    }
+    finally {
+        e.target.value = '';
+    }
+};
+
+// Stand planner: terrain, access and wind
 /* Stand planner: all geographic computations run locally after authentication. */
-function planStands(D,opt){
- const {cols:C,rows:R,step:S,fields}=D.scout,N=C*R,dirs=[[1,0],[-1,0],[0,1],[0,-1],[1,1],[-1,1],[1,-1],[-1,-1]],bins=Array.from({length:8},(_,i)=>i*Math.PI/4);
- const decode=k=>{const f=fields[k],v=Uint8Array.from(atob(f.data),c=>c.charCodeAt(0)),d=new DataView(v.buffer),a=new Float32Array(N);for(let i=0;i<N;i++){let q=d.getInt16(i*2,true);a[i]=q===-32768?NaN:q/f.scale}return a};
- const z=decode('elev_2019'),old=decode('elevation'),land=decode('land'),inside=decode('inside'),coverage=decode('coverage'),hab=decode(opt.species+'_v4'),slope=decode('slope');for(let i=0;i<N;i++)if(!Number.isFinite(z[i]))z[i]=old[i];
- const xy=i=>[(i%C+.5)*S,(Math.floor(i/C)+.5)*S],cell=(x,y)=>{let c=Math.floor(x/S),r=Math.floor(y/S);return c<0||r<0||c>=C||r>=R?-1:r*C+c}, dry=i=>i>=0&&Number.isFinite(z[i])&&(land[i]===1||land[i]===4),trail=new Uint8Array(N),streams=new Uint8Array(N),samples=[],segments=[],buckets=new Map(),B=100;
- function lines(path){return [...path.matchAll(/([ML])\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)/g)].map(m=>[m[1],+m[2],+m[3]])}
- function raster(path,mask,isTrail){let p=null;for(let [cmd,x,y] of lines(path)){if(cmd==='M'||!p){p=[x,y];continue}let [a,b]=p;let n=Math.max(1,Math.ceil(Math.hypot(x-a,y-b)/2));if(isTrail){const seg=[a,b,x,y];segments.push(seg);for(let j=Math.floor(Math.min(a,x)/B);j<=Math.floor(Math.max(a,x)/B);j++)for(let k=Math.floor(Math.min(b,y)/B);k<=Math.floor(Math.max(b,y)/B);k++){let key=j+','+k;if(!buckets.has(key))buckets.set(key,[]);buckets.get(key).push(seg)}}for(let j=0;j<=n;j++){let xx=a+(x-a)*j/n,yy=b+(y-b)*j/n,i=cell(xx,yy);if(i>=0){mask[i]=1;if(isTrail)samples.push([xx,yy,i])}}p=[x,y]}}
- for(const t of D.trails)raster(t.path,trail,true);for(const p of D.water.watercourses)raster(p,streams,false);
- function trailDistance(x,y,limit){let best=Infinity;for(let a=Math.floor((x-limit)/B);a<=Math.floor((x+limit)/B);a++)for(let b=Math.floor((y-limit)/B);b<=Math.floor((y+limit)/B);b++)for(const [x1,y1,x2,y2] of buckets.get(a+','+b)||[]){let dx=x2-x1,dy=y2-y1,t=Math.max(0,Math.min(1,((x-x1)*dx+(y-y1)*dy)/(dx*dx+dy*dy||1)));best=Math.min(best,Math.hypot(x-x1-t*dx,y-y1-t*dy))}return best}
- // A conservative screen: no mapped wetlands, open water or watercourse cells.
- const safe=i=>dry(i)&&!streams[i];let origin=-1,originDist=Infinity;for(const [x,y,i] of samples){let d=Math.hypot(x-D.camp.x,y-D.camp.y);if(safe(i)&&d<originDist){origin=i;originDist=d}}if(origin<0||originDist>50)return {error:'No dry, mapped trail within 50 m of BDHC. Verify the camp access trail before routing.'};
- class Heap{constructor(){this.a=[]}push(v){let a=this.a,i=a.length;a.push(v);while(i){let p=(i-1)>>1;if(a[p][0]<=v[0])break;a[i]=a[p];i=p}a[i]=v}pop(){let a=this.a,top=a[0],v=a.pop();if(a.length){let i=0;while(2*i+1<a.length){let j=2*i+1;if(j+1<a.length&&a[j+1][0]<a[j][0])j++;if(a[j][0]>=v[0])break;a[i]=a[j];i=j}a[i]=v}return top}}
- function search(seeds,atv,maxGrade,maxDist){let dist=new Float64Array(N).fill(Infinity),length=new Float64Array(N).fill(Infinity),peak=new Float32Array(N),prev=new Int32Array(N).fill(-1),root=new Int32Array(N).fill(-1),h=new Heap();for(let i of seeds){dist[i]=0;length[i]=0;root[i]=i;h.push([0,i])}while(h.a.length){let [cost,i]=h.pop();if(cost!==dist[i])continue;let x=i%C,y=Math.floor(i/C);for(let [dx,dy] of dirs){let a=x+dx,b=y+dy;if(a<0||a>=C||b<0||b>=R)continue;let j=b*C+a;if(!safe(j)||(atv&&!trail[j])||(!atv&&inside[j]!==1))continue;if(dx&&dy&&(!safe(y*C+a)||!safe(b*C+x)||(!atv&&(inside[y*C+a]!==1||inside[b*C+x]!==1))))continue;let d=S*Math.hypot(dx,dy),grade=Math.abs(z[i]-z[j])/d*100;if(grade>maxGrade||length[i]+d>maxDist)continue;let next=cost+d*(1+2*(grade/maxGrade)**2);if(next<dist[j]){dist[j]=next;length[j]=length[i]+d;peak[j]=Math.max(peak[i],grade);prev[j]=i;root[j]=root[i];h.push([next,j])}}}return {dist,length,peak,prev,root}}
- const atv=search([origin],true,opt.atvGrade,Infinity),parking=[];for(let i=0;i<N;i++)if(trail[i]&&inside[i]===1&&safe(i)&&Number.isFinite(atv.dist[i]))parking.push(i);if(!parking.length)return {error:'No eligible parking cells connected to camp. Review mapped trails and crossings.'};
- const walk=search(parking,false,opt.walkGrade,opt.maxWalk);let scores=[];for(let i=0;i<N;i++)if(inside[i]===1&&safe(i)&&coverage[i]>=.5&&Number.isFinite(hab[i]))scores.push(hab[i]);scores.sort((a,b)=>a-b);let lo=scores[Math.floor(scores.length*.1)],hi=scores[Math.floor(scores.length*.9)],norm=v=>Math.max(0,Math.min(1,(v-lo)/(hi-lo||1)));
- // Regional winds are FROM a compass sector. Weight high habitat upwind, not downwind.
- function windFit(x,y){let v=0,w=0;for(let k=0;k<8;k++)for(let radius of [60,120,180]){let a=bins[k],j=cell(x+Math.sin(a)*radius,y-Math.cos(a)*radius);if(j<0||!safe(j)||!Number.isFinite(hab[j]))continue;let weight=Math.max(0,norm(hab[j])-.25);if(!weight)continue;let f=0;for(let m=0;m<8;m++)f+=opt.wind[m]*(.5+.5*Math.cos(a-bins[m]));v+=weight*f;w+=weight}return w?v/w:.5}
- function route(i,p){let a=[];while(i>=0){a.push(xy(i));i=p[i]}return a}
- let candidates=[],reachable=0;for(let r=1;r<R;r+=3)for(let c=1;c<C;c+=3){let i=r*C+c;if(inside[i]!==1||!safe(i)||coverage[i]<.5||!Number.isFinite(hab[i])||!Number.isFinite(walk.dist[i])||slope[i]>12)continue;let [x,y]=xy(i),park=walk.root[i],[px,py]=xy(park),parkDist=Math.hypot(x-px,y-py);if(parkDist<158||D.stands.some(s=>Math.hypot(s.x-x,s.y-y)<400))continue;let td=trailDistance(x,y,opt.trailMin+100);if(td<opt.trailMin)continue;reachable++;let wind=windFit(x,y),walkRoute=route(i,walk.prev),approach=0,count=0;for(let j=0;j<walkRoute.length;j+=4){approach+=windFit(...walkRoute[j]);count++}approach=count?approach/count:.5;let windIndex=.75*wind+.25*approach,access=.35*Math.max(0,1-(walk.length[i]-150)/Math.max(1,opt.maxWalk-150))+.30*(1-walk.peak[i]/opt.walkGrade)+.20*Math.max(0,1-atv.length[park]/3000)+.15*(1-atv.peak[park]/opt.atvGrade);let score=.55*norm(hab[i])+.25*windIndex+.20*access;candidates.push({i,x,y,park,parkDist,trailDist:Number.isFinite(td)?td:null,habitat:hab[i],wind,approach,score,walkLength:walk.length[i],walkPeak:walk.peak[i],atvLength:atv.length[park],atvPeak:atv.peak[park]})}
- candidates.sort((a,b)=>b.score-a.score);let results=[];for(const c of candidates){if(results.some(a=>Math.hypot(a.x-c.x,a.y-c.y)<400))continue;c.atvRoute=route(c.park,atv.prev).reverse();c.walkRoute=route(c.i,walk.prev).reverse();results.push(c);if(results.length===opt.count)break}return {results,originDist,reachable,parking:parking.length};
+
+function planStands(D, opt) {
+    const { cols: C, rows: R, step: S, fields } = D.scout,
+        N = C * R,
+        dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]],
+        bins = Array.from({ length: 8 }, (_, i) => i * Math.PI / 4);
+    const decode = k => {
+        const f = fields[k],
+            v = Uint8Array.from(atob(f.data), c => c.charCodeAt(0)),
+            d = new DataView(v.buffer),
+            a = new Float32Array(N);
+        for (let i = 0; i < N; i++) {
+            let q = d.getInt16(i * 2, true);
+            a[i] = q === -32768 ? NaN : q / f.scale;
+        }
+        return a;
+    };
+    const z = decode('elev_2019'),
+        old = decode('elevation'),
+        land = decode('land'),
+        inside = decode('inside'),
+        coverage = decode('coverage'),
+        hab = decode(opt.species + '_v4'),
+        slope = decode('slope');
+    for (let i = 0; i < N; i++)
+        if (!Number.isFinite(z[i]))
+            z[i] = old[i];
+    const xy = i => [(i % C + .5) * S, (Math.floor(i / C) + .5) * S],
+        cell = (x, y) => {
+        let c = Math.floor(x / S), r = Math.floor(y / S);
+        return c < 0 || r < 0 || c >= C || r >= R ? -1 : r * C + c;
+    },
+        dry = i => i >= 0 && Number.isFinite(z[i]) && (land[i] === 1 || land[i] === 4),
+        trail = new Uint8Array(N),
+        streams = new Uint8Array(N),
+        samples = [],
+        segments = [],
+        buckets = new Map(),
+        B = 100;
+    function lines(path) {
+        return [...path.matchAll(/([ML])\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)/g)].map(m => [m[1], +m[2], +m[3]]);
+    }
+    function raster(path, mask, isTrail) {
+        let p = null;
+        for (let [cmd, x, y] of lines(path)) {
+            if (cmd === 'M' || !p) {
+                p = [x, y];
+                continue;
+            }
+            let [a, b] = p;
+            let n = Math.max(1, Math.ceil(Math.hypot(x - a, y - b) / 2));
+            if (isTrail) {
+                const seg = [a, b, x, y];
+                segments.push(seg);
+                for (let j = Math.floor(Math.min(a, x) / B); j <= Math.floor(Math.max(a, x) / B); j++)
+                    for (let k = Math.floor(Math.min(b, y) / B); k <= Math.floor(Math.max(b, y) / B); k++) {
+                        let key = j + ',' + k;
+                        if (!buckets.has(key))
+                            buckets.set(key, []);
+                        buckets.get(key).push(seg);
+                    }
+            }
+            for (let j = 0; j <= n; j++) {
+                let xx = a + (x - a) * j / n, yy = b + (y - b) * j / n, i = cell(xx, yy);
+                if (i >= 0) {
+                    mask[i] = 1;
+                    if (isTrail)
+                        samples.push([xx, yy, i]);
+                }
+            }
+            p = [x, y];
+        }
+    }
+    for (const t of D.trails)
+        raster(t.path, trail, true);
+    for (const p of D.water.watercourses)
+        raster(p, streams, false);
+    function trailDistance(x, y, limit) {
+        let best = Infinity;
+        for (let a = Math.floor((x - limit) / B); a <= Math.floor((x + limit) / B); a++)
+            for (let b = Math.floor((y - limit) / B); b <= Math.floor((y + limit) / B); b++)
+                for (const [x1, y1, x2, y2] of buckets.get(a + ',' + b) || []) {
+                    let dx = x2 - x1,
+                        dy = y2 - y1,
+                        t = Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy || 1)));
+                    best = Math.min(best, Math.hypot(x - x1 - t * dx, y - y1 - t * dy));
+                }
+        return best;
+    }
+    // A conservative screen: no mapped wetlands, open water or watercourse cells.
+    const safe = i => dry(i) && !streams[i];
+    let origin = -1, originDist = Infinity;
+    for (const [x, y, i] of samples) {
+        let d = Math.hypot(x - D.camp.x, y - D.camp.y);
+        if (safe(i) && d < originDist) {
+            origin = i;
+            originDist = d;
+        }
+    }
+    if (origin < 0 || originDist > 50)
+        return { error: 'No dry, mapped trail within 50 m of BDHC. Verify the camp access trail before routing.' };
+    class Heap {
+        constructor() {
+            this.a = [];
+        }
+        push(v) {
+            let a = this.a, i = a.length;
+            a.push(v);
+            while (i) {
+                let p = (i - 1) >> 1;
+                if (a[p][0] <= v[0])
+                    break;
+                a[i] = a[p];
+                i = p;
+            }
+            a[i] = v;
+        }
+        pop() {
+            let a = this.a, top = a[0], v = a.pop();
+            if (a.length) {
+                let i = 0;
+                while (2 * i + 1 < a.length) {
+                    let j = 2 * i + 1;
+                    if (j + 1 < a.length && a[j + 1][0] < a[j][0])
+                        j++;
+                    if (a[j][0] >= v[0])
+                        break;
+                    a[i] = a[j];
+                    i = j;
+                }
+                a[i] = v;
+            }
+            return top;
+        }
+    }
+    function search(seeds, atv, maxGrade, maxDist) {
+        let dist = new Float64Array(N).fill(Infinity),
+            length = new Float64Array(N).fill(Infinity),
+            peak = new Float32Array(N),
+            prev = new Int32Array(N).fill(-1),
+            root = new Int32Array(N).fill(-1),
+            h = new Heap();
+        for (let i of seeds) {
+            dist[i] = 0;
+            length[i] = 0;
+            root[i] = i;
+            h.push([0, i]);
+        }
+        while (h.a.length) {
+            let [cost, i] = h.pop();
+            if (cost !== dist[i])
+                continue;
+            let x = i % C, y = Math.floor(i / C);
+            for (let [dx, dy] of dirs) {
+                let a = x + dx, b = y + dy;
+                if (a < 0 || a >= C || b < 0 || b >= R)
+                    continue;
+                let j = b * C + a;
+                if (!safe(j) || (atv && !trail[j]) || (!atv && inside[j] !== 1))
+                    continue;
+                if (dx && dy && (!safe(y * C + a) || !safe(b * C + x) || (!atv && (inside[y * C + a] !== 1 || inside[b * C + x] !== 1))))
+                    continue;
+                let d = S * Math.hypot(dx, dy), grade = Math.abs(z[i] - z[j]) / d * 100;
+                if (grade > maxGrade || length[i] + d > maxDist)
+                    continue;
+                let next = cost + d * (1 + 2 * (grade / maxGrade) ** 2);
+                if (next < dist[j]) {
+                    dist[j] = next;
+                    length[j] = length[i] + d;
+                    peak[j] = Math.max(peak[i], grade);
+                    prev[j] = i;
+                    root[j] = root[i];
+                    h.push([next, j]);
+                }
+            }
+        }
+        return {
+            dist, length, peak, prev, root
+        };
+    }
+    const atv = search([origin], true, opt.atvGrade, Infinity), parking = [];
+    for (let i = 0; i < N; i++)
+        if (trail[i] && inside[i] === 1 && safe(i) && Number.isFinite(atv.dist[i]))
+            parking.push(i);
+    if (!parking.length)
+        return { error: 'No eligible parking cells connected to camp. Review mapped trails and crossings.' };
+    const walk = search(parking, false, opt.walkGrade, opt.maxWalk);
+    let scores = [];
+    for (let i = 0; i < N; i++)
+        if (inside[i] === 1 && safe(i) && coverage[i] >= .5 && Number.isFinite(hab[i]))
+            scores.push(hab[i]);
+    scores.sort((a, b) => a - b);
+    let lo = scores[Math.floor(scores.length * .1)],
+        hi = scores[Math.floor(scores.length * .9)],
+        norm = v => Math.max(0, Math.min(1, (v - lo) / (hi - lo || 1)));
+    // Regional winds are FROM a compass sector. Weight high habitat upwind, not downwind.
+    function windFit(x, y) {
+        let v = 0, w = 0;
+        for (let k = 0; k < 8; k++)
+            for (let radius of [60, 120, 180]) {
+                let a = bins[k], j = cell(x + Math.sin(a) * radius, y - Math.cos(a) * radius);
+                if (j < 0 || !safe(j) || !Number.isFinite(hab[j]))
+                    continue;
+                let weight = Math.max(0, norm(hab[j]) - .25);
+                if (!weight)
+                    continue;
+                let f = 0;
+                for (let m = 0; m < 8; m++)
+                    f += opt.wind[m] * (.5 + .5 * Math.cos(a - bins[m]));
+                v += weight * f;
+                w += weight;
+            }
+        return w ? v / w : .5;
+    }
+    function route(i, p) {
+        let a = [];
+        while (i >= 0) {
+            a.push(xy(i));
+            i = p[i];
+        }
+        return a;
+    }
+    let candidates = [], reachable = 0;
+    for (let r = 1; r < R; r += 3)
+        for (let c = 1; c < C; c += 3) {
+            let i = r * C + c;
+            if (inside[i] !== 1 || !safe(i) || coverage[i] < .5 || !Number.isFinite(hab[i]) || !Number.isFinite(walk.dist[i]) || slope[i] > 12)
+                continue;
+            let [x, y] = xy(i), park = walk.root[i], [px, py] = xy(park), parkDist = Math.hypot(x - px, y - py);
+            if (parkDist < 158 || D.stands.some(s => Math.hypot(s.x - x, s.y - y) < 400))
+                continue;
+            let td = trailDistance(x, y, opt.trailMin + 100);
+            if (td < opt.trailMin)
+                continue;
+            reachable++;
+            let wind = windFit(x, y), walkRoute = route(i, walk.prev), approach = 0, count = 0;
+            for (let j = 0; j < walkRoute.length; j += 4) {
+                approach += windFit(...walkRoute[j]);
+                count++;
+            }
+            approach = count ? approach / count : .5;
+            let windIndex = .75 * wind + .25 * approach,
+                access = .35 * Math.max(0, 1 - (walk.length[i] - 150) / Math.max(1, opt.maxWalk - 150)) + .30 * (1 - walk.peak[i] / opt.walkGrade) + .20 * Math.max(0, 1 - atv.length[park] / 3000) + .15 * (1 - atv.peak[park] / opt.atvGrade);
+            let score = .55 * norm(hab[i]) + .25 * windIndex + .20 * access;
+            candidates.push({
+                i,
+                x,
+                y,
+                park,
+                parkDist,
+                trailDist: Number.isFinite(td) ? td : null,
+                habitat: hab[i],
+                wind,
+                approach,
+                score,
+                walkLength: walk.length[i],
+                walkPeak: walk.peak[i],
+                atvLength: atv.length[park],
+                atvPeak: atv.peak[park]
+            });
+        }
+    candidates.sort((a, b) => b.score - a.score);
+    let results = [];
+    for (const c of candidates) {
+        if (results.some(a => Math.hypot(a.x - c.x, a.y - c.y) < 400))
+            continue;
+        c.atvRoute = route(c.park, atv.prev).reverse();
+        c.walkRoute = route(c.i, walk.prev).reverse();
+        results.push(c);
+        if (results.length === opt.count)
+            break;
+    }
+    return {
+        results, originDist, reachable, parking: parking.length
+    };
 }
 
-const plannerCompass=['N','NE','E','SE','S','SW','W','NW'];
-let planResults=[],planSelected=-1,planSpecies='deer',planMarkers=[],windCache=null,plannerWindLabel='';
-function plannerStatus(message){$('plannerStatus').textContent=message}
-async function historicalWind(month){
- // ERA5 provides 10 m wind speed and direction; ERA5-Land alone does not.
- // Send rounded regional coordinates only, not private stands or hunt records.
- if(!['all','09','10','11'].includes(month))throw Error('Invalid historical month');
- if(!windCache){
-  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),30000);
-  try{
-   const years=[2021,2022,2023,2024,2025];
-   const data=await Promise.all(years.map(async year=>{
-    const q=new URLSearchParams({latitude:'45.8',longitude:'-79.5',start_date:year+'-09-01',end_date:year+'-11-30',hourly:'wind_direction_10m,wind_speed_10m',models:'era5',wind_speed_unit:'kmh',timezone:'America/Toronto'});
-    const r=await fetch('https://archive-api.open-meteo.com/v1/archive?'+q,{signal:controller.signal});
-    if(!r.ok)throw Error('Historical weather HTTP '+r.status+' ('+year+')');
-    const j=await r.json(),h=j.hourly;
-    if(!Array.isArray(h?.time)||!Array.isArray(h?.wind_direction_10m)||!Array.isArray(h?.wind_speed_10m)||h.time.length!==h.wind_direction_10m.length||h.time.length!==h.wind_speed_10m.length)throw Error('Missing or inconsistent wind arrays ('+year+')');
-    return h;
-   }));
-   windCache=data;
-  }finally{clearTimeout(timer)}
- }
- let counts=Array(8).fill(0),total=0,calm=0,missing=0,eligible=0;
- for(const h of windCache)for(let i=0;i<h.time.length;i++){
-  const t=h.time[i],hr=+t.slice(11,13),m=t.slice(5,7),d=h.wind_direction_10m[i],speed=h.wind_speed_10m[i];
-  if(!Number.isFinite(hr)||hr<6||hr>=19||!['09','10','11'].includes(m)||(month!=='all'&&m!==month))continue;
-  eligible++;
-  if(!Number.isFinite(d)||!Number.isFinite(speed)||d<0||d>360||speed<0){missing++;continue}
-  if(speed<2){calm++;continue}
-  counts[Math.round(d/45)%8]++;total++;
- }
- if(total<100){windCache=null;throw Error(`Not enough historical wind samples: ${total} valid non-calm, ${missing} missing/invalid, ${calm} calm out of ${eligible} eligible hours (ERA5; need at least 100)`)}
- return {weights:counts.map(c=>c/total),label:`ERA5 · 2021–2025 · 06:00–18:59 local · ${total.toLocaleString()} non-calm hourly samples (${calm} calm, ${missing} missing excluded)`};
-}
-function clearPlan(){planResults=[];planSelected=-1;planMarkers=[];$('plannerLayer').replaceChildren();$('plannerResults').replaceChildren();$('plannerWind').textContent='';$('clearPlan').hidden=true;plannerStatus('No analysis results.');if(scoutPoint)renderScout()}
-function pathForRoute(points){return points.map(([x,y],i)=>`${i?'L':'M'}${x},${y}`).join(' ')}
-function drawPlan(){const layer=$('plannerLayer');layer.replaceChildren();planMarkers=[];const chosen=planResults[planSelected];if(chosen){for(const [route,color,dash] of [[chosen.atvRoute,'#6c3cc2',''],[chosen.walkRoute,'#e67e22','6 5']])element('path',{d:pathForRoute(route),fill:'none',stroke:color,'stroke-width':3,'stroke-dasharray':dash,'stroke-linejoin':'round','vector-effect':'non-scaling-stroke','pointer-events':'none'},layer);const [x,y]=chosen.walkRoute[0],g=element('g',{'pointer-events':'none'},layer);element('rect',{x:-9,y:-9,width:18,height:18,rx:3,fill:'#6c3cc2',stroke:'#fff','stroke-width':2},g);element('text',{y:4,'text-anchor':'middle',fill:'#fff','font-size':10,'font-weight':800},g).textContent='P';planMarkers.push({g,x,y})}
- for(let i=planResults.length-1;i>=0;i--){const p=planResults[i],g=element('g',{class:'standmarker',role:'button',tabindex:0,'aria-label':`Proposed stand ${i+1}`},layer);element('circle',{r:13,fill:'#f5c55b',stroke:i===planSelected?'#6c3cc2':'#795119','stroke-width':2.5},g);element('text',{y:4,'text-anchor':'middle','font-size':11,'font-weight':800,fill:'#39280d','pointer-events':'none'},g).textContent='P'+(i+1);element('title',{},g).textContent=`Proposed stand ${i+1}`;g.onclick=e=>{e.stopPropagation();selectPlan(i)};g.onkeydown=e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();e.stopPropagation();selectPlan(i)}};planMarkers.push({g,x:p.x,y:p.y})}scalePlanMarkers()}
-function scalePlanMarkers(){if(!planMarkers.length)return;let scale=view.w/Math.max(1,svg.clientWidth);for(const {g,x,y} of planMarkers)g.setAttribute('transform',`translate(${x} ${y}) scale(${scale})`)}
-function selectPlan(i){planSelected=i;const p=planResults[i];if(!p)return;if($('plannerDialog').open)$('plannerDialog').close();species=planSpecies;drawPlan();center(p);openScout(p.x,p.y)}
-function plannerDetails(p,i){return `<div class="notice"><strong>Proposed stand ${i+1} · ${planSpecies==='deer'?'Deer':'Bear'}</strong><br>Planner index ${(p.score*100).toFixed(1)} / 100 (relative, not a probability). Purple: ATV route. Dashed orange: walking route. P: parking.</div><div class="statgrid">${stat('V4 habitat', (p.habitat*100).toFixed(1)+'/100')}${stat('Wind alignment', (p.wind*100).toFixed(0)+'/100')}${stat('Approach wind alignment',(p.approach*100).toFixed(0)+'/100')}${stat('Trail setback',p.trailDist==null?'Beyond search radius':Math.round(p.trailDist)+' m')}${stat('Parking setback',Math.round(p.parkDist)+' m','Straight line to grid parking point')}${stat('Walking distance',Math.round(p.walkLength)+' m')}${stat('ATV trail distance',Math.round(p.atvLength)+' m')}${stat('Peak ATV grade',p.atvPeak.toFixed(1)+'%')}${stat('Peak walking grade',p.walkPeak.toFixed(1)+'%')}</div><p class="hint">${esc(plannerWindLabel)}. Regional wind is not stand-level wind. Routes are screened on a 10 m grid, not verified for ATV use or legal access. Check trails, parking, bridges, cross slopes and actual scent before using.</p>`}
-$('plannerBtn').onclick=()=>{$('planSpecies').value=species;$('plannerDialog').showModal()};$('clearPlan').onclick=clearPlan;
-$('plannerForm').onsubmit=async e=>{e.preventDefault();const button=$('runPlanner');button.disabled=true;clearPlan();try{let source=$('planWind').value,wind;if(source==='history'){plannerStatus('Retrieving historical fall winds…');wind=await historicalWind($('planMonth').value)}else{let weights=Array(8).fill(0);weights[+source]=1;wind={weights,label:'Manual wind from '+plannerCompass[+source]+' (not historical climatology)'}}plannerWindLabel=wind.label;let order=wind.weights.map((v,i)=>[v,i]).sort((a,b)=>b[0]-a[0]);$('plannerWind').textContent=wind.label+' · '+order.filter(x=>x[0]>0).map(([v,i])=>plannerCompass[i]+' '+Math.round(v*100)+'%').join(' · ');plannerStatus('Screening routes and stand locations…');await new Promise(r=>setTimeout(r,40));planSpecies=$('planSpecies').value;const opt={species:planSpecies,atvGrade:+$('planATV').value,walkGrade:+$('planWalkGrade').value,maxWalk:+$('planMaxWalk').value,trailMin:+$('planTrail').value,wind:wind.weights,count:+$('planCount').value};const result=planStands(D,opt);if(result.error)throw Error(result.error);planResults=result.results;plannerStatus(`${result.reachable} eligible sampled locations · ${planResults.length} separated proposals. Mapped starting trail is ~${Math.round(result.originDist)} m from camp.`+(planResults.length?'':' No candidate passed all limits. The 400 m stand spacing and 150 m parking minimum are enforced; consider a longer walking limit or inspect trail connectivity.'));$('plannerResults').innerHTML=planResults.map((p,i)=>`<div class="record"><div class="desc"><strong>P${i+1} · ${(p.score*100).toFixed(1)}/100 planner index</strong><div>Habitat ${(p.habitat*100).toFixed(1)} · wind ${(p.wind*100).toFixed(0)} · walk ${Math.round(p.walkLength)} m · ATV ${Math.round(p.atvLength)} m</div><div>Parking ${Math.round(p.parkDist)} m away · trail ${p.trailDist==null?'beyond search radius':Math.round(p.trailDist)+' m'} · peak grades ${p.atvPeak.toFixed(1)}% ATV / ${p.walkPeak.toFixed(1)}% walking</div></div><button type="button" data-plan="${i}">View on map</button></div>`).join('');$('clearPlan').hidden=!planResults.length;drawPlan()}catch(err){plannerStatus('Analysis unavailable: '+err.message+'. If historical winds could not load, choose a manual wind direction and rerun.')}finally{button.disabled=false}};
-$('plannerResults').onclick=e=>{const b=e.target.closest('[data-plan]');if(b)selectPlan(+b.dataset.plan)};
+// Planner controls and historical wind data
+const plannerCompass = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+let planResults = [],
+    planSelected = -1,
+    planSpecies = 'deer',
+    planMarkers = [],
+    windCache = null,
+    plannerWindLabel = '';
 
-$('methodLink').href=cloud.assets['method.txt'];$('csvLink').href=cloud.assets['stand_rankings.csv'];$('refreshBtn').onclick=()=>{closeMenu();refreshRecords()};drawStatic();resetView();render();new ResizeObserver(()=>{if($('mapPage').hidden||!svg.clientWidth||!svg.clientHeight)return;const factor=view.w/fit.w,cx=view.x+view.w/2,cy=view.y+view.h/2;resetView();if(factor<.98||factor>1.02){view.w=fit.w*factor;view.h=fit.h*factor;view.x=cx-view.w/2;view.y=cy-view.h/2;updateView()}}).observe(svg);
+function plannerStatus(message) {
+    $('plannerStatus').textContent = message;
+}
+
+async function historicalWind(month) {
+    // ERA5 provides 10 m wind speed and direction; ERA5-Land alone does not.
+    // Send rounded regional coordinates only, not private stands or hunt records.
+    if (!['all', '09', '10', '11'].includes(month))
+        throw Error('Invalid historical month');
+    if (!windCache) {
+        const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 30000);
+        try {
+            const years = [2021, 2022, 2023, 2024, 2025];
+            const data = await Promise.all(years.map(async (year) => {
+                const q = new URLSearchParams({
+                    latitude: '45.8',
+                    longitude: '-79.5',
+                    start_date: year + '-09-01',
+                    end_date: year + '-11-30',
+                    hourly: 'wind_direction_10m,wind_speed_10m',
+                    models: 'era5',
+                    wind_speed_unit: 'kmh',
+                    timezone: 'America/Toronto'
+                });
+                const r = await fetch('https://archive-api.open-meteo.com/v1/archive?' + q, { signal: controller.signal });
+                if (!r.ok)
+                    throw Error('Historical weather HTTP ' + r.status + ' (' + year + ')');
+                const j = await r.json(), h = j.hourly;
+                if (!Array.isArray(h?.time) || !Array.isArray(h?.wind_direction_10m) || !Array.isArray(h?.wind_speed_10m) || h.time.length !== h.wind_direction_10m.length || h.time.length !== h.wind_speed_10m.length)
+                    throw Error('Missing or inconsistent wind arrays (' + year + ')');
+                return h;
+            }));
+            windCache = data;
+        }
+        finally {
+            clearTimeout(timer);
+        }
+    }
+    let counts = Array(8).fill(0), total = 0, calm = 0, missing = 0, eligible = 0;
+    for (const h of windCache)
+        for (let i = 0; i < h.time.length; i++) {
+            const t = h.time[i],
+                hr = +t.slice(11, 13),
+                m = t.slice(5, 7),
+                d = h.wind_direction_10m[i],
+                speed = h.wind_speed_10m[i];
+            if (!Number.isFinite(hr) || hr < 6 || hr >= 19 || !['09', '10', '11'].includes(m) || (month !== 'all' && m !== month))
+                continue;
+            eligible++;
+            if (!Number.isFinite(d) || !Number.isFinite(speed) || d < 0 || d > 360 || speed < 0) {
+                missing++;
+                continue;
+            }
+            if (speed < 2) {
+                calm++;
+                continue;
+            }
+            counts[Math.round(d / 45) % 8]++;
+            total++;
+        }
+    if (total < 100) {
+        windCache = null;
+        throw Error(`Not enough historical wind samples: ${total} valid non-calm, ${missing} missing/invalid, ${calm} calm out of ${eligible} eligible hours (ERA5; need at least 100)`);
+    }
+    return { weights: counts.map(c => c / total), label: `ERA5 · 2021–2025 · 06:00–18:59 local · ${total.toLocaleString()} non-calm hourly samples (${calm} calm, ${missing} missing excluded)` };
+}
+
+// Planner results and map routes
+
+function clearPlan() {
+    planResults = [];
+    planSelected = -1;
+    planMarkers = [];
+    $('plannerLayer').replaceChildren();
+    $('plannerResults').replaceChildren();
+    $('plannerWind').textContent = '';
+    $('clearPlan').hidden = true;
+    plannerStatus('No analysis results.');
+    if (scoutPoint)
+        renderScout();
+}
+
+function pathForRoute(points) {
+    return points.map(([x, y], i) => `${i ? 'L' : 'M'}${x},${y}`).join(' ');
+}
+
+function drawPlan() {
+    const layer = $('plannerLayer');
+    layer.replaceChildren();
+    planMarkers = [];
+    const chosen = planResults[planSelected];
+    if (chosen) {
+        for (const [route, color, dash] of [[chosen.atvRoute, '#6c3cc2', ''], [chosen.walkRoute, '#e67e22', '6 5']])
+            element('path', {
+                d: pathForRoute(route),
+                fill: 'none',
+                stroke: color,
+                'stroke-width': 3,
+                'stroke-dasharray': dash,
+                'stroke-linejoin': 'round',
+                'vector-effect': 'non-scaling-stroke',
+                'pointer-events': 'none'
+            }, layer);
+        const [x, y] = chosen.walkRoute[0], g = element('g', { 'pointer-events': 'none' }, layer);
+        element('rect', {
+            x: -9,
+            y: -9,
+            width: 18,
+            height: 18,
+            rx: 3,
+            fill: '#6c3cc2',
+            stroke: '#fff',
+            'stroke-width': 2
+        }, g);
+        element('text', {
+            y: 4, 'text-anchor': 'middle', fill: '#fff', 'font-size': 10, 'font-weight': 800
+        }, g).textContent = 'P';
+        planMarkers.push({ g, x, y });
+    }
+    for (let i = planResults.length - 1; i >= 0; i--) {
+        const p = planResults[i],
+            g = element('g', {
+            class: 'standmarker',
+            role: 'button',
+            tabindex: 0,
+            'aria-label': `Proposed stand ${i + 1}`
+        }, layer);
+        element('circle', {
+            r: 13,
+            fill: '#f5c55b',
+            stroke: i === planSelected ? '#6c3cc2' : '#795119',
+            'stroke-width': 2.5
+        }, g);
+        element('text', {
+            y: 4,
+            'text-anchor': 'middle',
+            'font-size': 11,
+            'font-weight': 800,
+            fill: '#39280d',
+            'pointer-events': 'none'
+        }, g).textContent = 'P' + (i + 1);
+        element('title', {}, g).textContent = `Proposed stand ${i + 1}`;
+        g.onclick = e => {
+            e.stopPropagation();
+            selectPlan(i);
+        };
+        g.onkeydown = e => {
+            if (['Enter', ' '].includes(e.key)) {
+                e.preventDefault();
+                e.stopPropagation();
+                selectPlan(i);
+            }
+        };
+        planMarkers.push({ g, x: p.x, y: p.y });
+    }
+    scalePlanMarkers();
+}
+
+function scalePlanMarkers() {
+    if (!planMarkers.length)
+        return;
+    let scale = view.w / Math.max(1, svg.clientWidth);
+    for (const { g, x, y } of planMarkers)
+        g.setAttribute('transform', `translate(${x} ${y}) scale(${scale})`);
+}
+
+function selectPlan(i) {
+    planSelected = i;
+    const p = planResults[i];
+    if (!p)
+        return;
+    if ($('plannerDialog').open)
+        $('plannerDialog').close();
+    species = planSpecies;
+    drawPlan();
+    center(p);
+    openScout(p.x, p.y);
+}
+
+function plannerDetails(p, i) {
+    return `<div class="notice"><strong>Proposed stand ${i + 1} · ${planSpecies === 'deer' ? 'Deer' : 'Bear'}</strong><br>Planner index ${(p.score * 100).toFixed(1)} / 100 (relative, not a probability). Purple: ATV route. Dashed orange: walking route. P: parking.</div><div class="statgrid">${stat('V4 habitat', (p.habitat * 100).toFixed(1) + '/100')}${stat('Wind alignment', (p.wind * 100).toFixed(0) + '/100')}${stat('Approach wind alignment', (p.approach * 100).toFixed(0) + '/100')}${stat('Trail setback', p.trailDist == null ? 'Beyond search radius' : Math.round(p.trailDist) + ' m')}${stat('Parking setback', Math.round(p.parkDist) + ' m', 'Straight line to grid parking point')}${stat('Walking distance', Math.round(p.walkLength) + ' m')}${stat('ATV trail distance', Math.round(p.atvLength) + ' m')}${stat('Peak ATV grade', p.atvPeak.toFixed(1) + '%')}${stat('Peak walking grade', p.walkPeak.toFixed(1) + '%')}</div><p class="hint">${esc(plannerWindLabel)}. Regional wind is not stand-level wind. Routes are screened on a 10 m grid, not verified for ATV use or legal access. Check trails, parking, bridges, cross slopes and actual scent before using.</p>`;
+}
+$('plannerBtn').onclick = () => {
+    $('planSpecies').value = species;
+    $('plannerDialog').showModal();
+};
+$('clearPlan').onclick = clearPlan;
+$('plannerForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const button = $('runPlanner');
+    button.disabled = true;
+    clearPlan();
+    try {
+        let source = $('planWind').value, wind;
+        if (source === 'history') {
+            plannerStatus('Retrieving historical fall winds…');
+            wind = await historicalWind($('planMonth').value);
+        }
+        else {
+            let weights = Array(8).fill(0);
+            weights[+source] = 1;
+            wind = { weights, label: 'Manual wind from ' + plannerCompass[+source] + ' (not historical climatology)' };
+        }
+        plannerWindLabel = wind.label;
+        let order = wind.weights.map((v, i) => [v, i]).sort((a, b) => b[0] - a[0]);
+        $('plannerWind').textContent = wind.label + ' · ' + order.filter(x => x[0] > 0).map(([v, i]) => plannerCompass[i] + ' ' + Math.round(v * 100) + '%').join(' · ');
+        plannerStatus('Screening routes and stand locations…');
+        await new Promise(r => setTimeout(r, 40));
+        planSpecies = $('planSpecies').value;
+        const opt = {
+            species: planSpecies,
+            atvGrade: +$('planATV').value,
+            walkGrade: +$('planWalkGrade').value,
+            maxWalk: +$('planMaxWalk').value,
+            trailMin: +$('planTrail').value,
+            wind: wind.weights,
+            count: +$('planCount').value
+        };
+        const result = planStands(D, opt);
+        if (result.error)
+            throw Error(result.error);
+        planResults = result.results;
+        plannerStatus(`${result.reachable} eligible sampled locations · ${planResults.length} separated proposals. Mapped starting trail is ~${Math.round(result.originDist)} m from camp.` + (planResults.length ? '' : ' No candidate passed all limits. The 400 m stand spacing and 150 m parking minimum are enforced; consider a longer walking limit or inspect trail connectivity.'));
+        $('plannerResults').innerHTML = planResults.map((p, i) => `<div class="record"><div class="desc"><strong>P${i + 1} · ${(p.score * 100).toFixed(1)}/100 planner index</strong><div>Habitat ${(p.habitat * 100).toFixed(1)} · wind ${(p.wind * 100).toFixed(0)} · walk ${Math.round(p.walkLength)} m · ATV ${Math.round(p.atvLength)} m</div><div>Parking ${Math.round(p.parkDist)} m away · trail ${p.trailDist == null ? 'beyond search radius' : Math.round(p.trailDist) + ' m'} · peak grades ${p.atvPeak.toFixed(1)}% ATV / ${p.walkPeak.toFixed(1)}% walking</div></div><button type="button" data-plan="${i}">View on map</button></div>`).join('');
+        $('clearPlan').hidden = !planResults.length;
+        drawPlan();
+    }
+    catch (err) {
+        plannerStatus('Analysis unavailable: ' + err.message + '. If historical winds could not load, choose a manual wind direction and rerun.');
+    }
+    finally {
+        button.disabled = false;
+    }
+};
+$('plannerResults').onclick = e => {
+    const b = e.target.closest('[data-plan]');
+    if (b)
+        selectPlan(+b.dataset.plan);
+};
+
+// Application startup
+$('methodLink').href = cloud.assets['method.txt'];
+$('csvLink').href = cloud.assets['stand_rankings.csv'];
+$('refreshBtn').onclick = () => {
+    closeMenu();
+    refreshRecords();
+};
+drawStatic();
+resetView();
+render();
+new ResizeObserver(() => {
+    if ($('mapPage').hidden || !svg.clientWidth || !svg.clientHeight)
+        return;
+    const factor = view.w / fit.w, cx = view.x + view.w / 2, cy = view.y + view.h / 2;
+    resetView();
+    if (factor < .98 || factor > 1.02) {
+        view.w = fit.w * factor;
+        view.h = fit.h * factor;
+        view.x = cx - view.w / 2;
+        view.y = cy - view.h / 2;
+        updateView();
+    }
+}).observe(svg);
