@@ -108,7 +108,6 @@ window.atlasRefresh = refreshRecords;
 function aggregate(rows) {
     const hunts = rows.filter(r => r.type === 'hunt'),
         successful = hunts.filter(r => r.harvest > 0).length,
-        h = hunts.filter(r => r.hours != null),
         seen = hunts.filter(r => r.seen != null),
         encounters = hunts.filter(r => r.seen != null || r.harvest > 0 || ['unable', 'missed'].includes(r.outcome)),
         hits = encounters.filter(r => (r.seen ?? 0) > 0 || r.harvest > 0 || ['unable', 'missed'].includes(r.outcome)).length;
@@ -117,9 +116,6 @@ function aggregate(rows) {
         successful,
         total: rows.reduce((t, r) => t + r.harvest, 0),
         historic: rows.filter(r => r.type === 'harvest').reduce((t, r) => t + r.harvest, 0),
-        hours: h.reduce((t, r) => t + r.hours, 0),
-        knownHours: h.length,
-        hourHarvest: h.reduce((t, r) => t + r.harvest, 0),
         knownSeen: seen.length,
         seen: seen.reduce((t, r) => t + Math.max(r.seen, r.harvest), 0),
         encounterN: encounters.length,
@@ -632,7 +628,7 @@ function sectionizePanel(firstTitle = 'Overview') {
 
 function standRecords(s) {
     const rows = logs.filter(r => r.stand === s.id).sort((a, b) => b.date.localeCompare(a.date) || b.updated - a.updated);
-    return `<div class="subhead">Recorded hunts · all species</div>${rows.length ? `<p class="hint">${rows.length} record${rows.length === 1 ? '' : 's'} from this stand · newest first · both species</p><div class="stand-records">${rows.map(r => `<article class="stand-record"><div class="record-heading"><strong>${esc(r.date)}</strong><span>${r.species === 'deer' ? 'Deer' : 'Black bear'}</span></div><div class="muted">${esc(cloud.names[r.owner_id] || 'Camp member')} · ${esc(outcomeLabel(r))}</div><div class="record-counts"><span>Hours <strong>${r.hours ?? '—'}</strong></span><span>Seen <strong>${r.seen ?? '—'}</strong></span><span>Harvested <strong>${r.harvest}</strong></span></div>${r.notes ? `<p class="record-notes">${esc(r.notes)}</p>` : ''}${canEdit(r) ? `<div class="history-row-actions"><button type="button" data-edit="${esc(r.id)}">Edit</button><button type="button" data-delete="${esc(r.id)}">Delete</button></div>` : ''}</article>`).join('')}</div>` : `<div class="stand-empty"><svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 16c2-3 6-3 8 0"/><circle cx="9" cy="9" r=".6" fill="currentColor"/><circle cx="15" cy="9" r=".6" fill="currentColor"/></svg><strong>no hunts here</strong><span>Log a hunt to get started.</span></div>`}`;
+    return `<div class="subhead">Recorded hunts · all species</div>${rows.length ? `<p class="hint">${rows.length} record${rows.length === 1 ? '' : 's'} from this stand · newest first · both species</p><div class="stand-records">${rows.map(r => `<article class="stand-record"><div class="record-heading"><strong>${esc(r.date)}</strong><span>${r.species === 'deer' ? 'Deer' : 'Black bear'}</span></div><div class="muted">${esc(cloud.names[r.owner_id] || 'Camp member')} · ${esc(outcomeLabel(r))}</div><div class="record-counts"><span>Seen <strong>${r.seen ?? '—'}</strong></span><span>Harvested <strong>${r.harvest}</strong></span></div>${r.notes ? `<p class="record-notes">${esc(r.notes)}</p>` : ''}${canEdit(r) ? `<div class="history-row-actions"><button type="button" data-edit="${esc(r.id)}">Edit</button><button type="button" data-delete="${esc(r.id)}">Delete</button></div>` : ''}</article>`).join('')}</div>` : `<div class="stand-empty"><svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 16c2-3 6-3 8 0"/><circle cx="9" cy="9" r=".6" fill="currentColor"/><circle cx="15" cy="9" r=".6" fill="currentColor"/></svg><strong>no hunts here</strong><span>Log a hunt to get started.</span></div>`}`;
 }
 $('popBody').addEventListener('click', async (e) => {
     const b = e.target.closest('button[data-edit],button[data-delete]');
@@ -669,7 +665,7 @@ function renderPopup(v, pool) {
     const factors = [['Terrain & water', s[species + '_v2_recomputed']], ['Mast potential', s.mast_proxy], ['Protective cover', s.cover_proxy], ['Forest transition / browse', species === 'deer' ? s.edge_proxy : Math.max(s.edge_proxy ?? 0, s.browse_proxy ?? 0)]];
     let notice = s[species + '_' + modelKey()] == null ? 'Insufficient eligible terrain coverage; no habitat rank. Logs are still supported.' : s.inside_parcel_fraction === 0 ? 'This stand is outside the mapped property outline.' : null;
     const displayed = mode !== 'adaptive' ? v.base == null ? '—' : (v.base * 100).toFixed(1) : v.index == null ? '—' : v.index.toFixed(1);
-    $('popBody').innerHTML = `${notice ? `<div class="notice">${esc(notice)}</div>` : ''}<div class="statgrid">${stat('Current rank', v.rank == null ? '—' : `#${v.rank}`, mode === 'legacy' ? 'Original V3' : mode === 'habitat' ? 'V4 habitat' : 'V4 + history')}${stat('Current index', displayed, 'Relative score / 100')}${stat('Estimated encounter rate', pct(v.expectedEncounter), a.encounterN ? 'Smoothed estimate' : 'No known encounter results')}${stat('Observed encounter rate', pct(v.observedEncounter), a.encounterN ? `${a.hits} of ${a.encounterN} known-result sits` : 'No known encounter results')}${stat('Expected harvest success', pct(v.expected), a.n ? 'Smoothed estimate' : 'No stand effort logged')}${stat('Observed harvest success', pct(v.observed), a.n ? `${a.successful} of ${a.n} sits` : 'No hunts logged')}</div><div class="subhead">Hunting history · all years</div><div class="statgrid">${stat('Hunts logged', a.n)}${stat('Animals seen (recorded counts)', a.seen, a.knownSeen ? `${a.knownSeen} sits with known counts` : 'No counts recorded')}${stat('Animals harvested', a.total, a.historic ? `${a.historic} with unknown effort` : '')}${stat('Sightings / recorded sit', a.knownSeen ? (a.seen / a.knownSeen).toFixed(2) : '—', a.knownSeen ? `${a.knownSeen} sits with known counts` : 'No counts recorded')}${stat('Harvests / 10 hours', a.hours ? (10 * a.hourHarvest / a.hours).toFixed(2) : '—', a.hours ? `${a.hours.toFixed(1)} recorded hours` : 'No hours logged')}</div><p class="hint">Sightings count even when no shot is taken. Enter zero only if you saw none; leave unknown counts blank. Harvest-only records affect rank slightly but not rates.</p>${standRecords(s)}<div class="subhead">Habitat model comparison</div><div class="statgrid">${stat('V4 habitat index', num(s[species + '_v4']), s[species + '_v4_rank'] ? `Rank #${s[species + '_v4_rank']}` : 'Not scored')}${stat('Original V3 index', num(s[species + '_v3']), s[species + '_v3_rank'] ? `Rank #${s[species + '_v3_rank']}` : 'Not scored')}${stat('Updated terrain proxy', num(s[species + '_terrain_v4']))}${stat('Updated forest structure proxy', num(s.structure_v4))}</div><div class="subhead">Original V3 factors</div>${factors.map(([n, f]) => feature(n, f == null ? null : f * 100)).join('')}${feature('American beech', s.beech_pct)}${feature('Red oak', s.oak_pct)}${feature('Conifer composition', s.conifer_pct)}${feature('Canopy closure', s.canopy_pct)}<p class="hint">2009 forest inventory · 75 m radius · ${pct(s.eligible_75m_fraction)} eligible dry-land coverage. Habitat indices are not probabilities. ${mode === 'adaptive' && a.encounterN ? `Rank adjustment: ${v.adjust >= 0 ? '+' : ''}${v.adjust.toFixed(1)} points from encounter results. ` : ''}${mode === 'adaptive' && v.bonus ? `Historical bonus: +${v.bonus} points.` : ''}</p>${forestMetrics(s.forest_update)}${regionalMetrics(species)}`;
+    $('popBody').innerHTML = `${notice ? `<div class="notice">${esc(notice)}</div>` : ''}<div class="statgrid">${stat('Current rank', v.rank == null ? '—' : `#${v.rank}`, mode === 'legacy' ? 'Original V3' : mode === 'habitat' ? 'V4 habitat' : 'V4 + history')}${stat('Current index', displayed, 'Relative score / 100')}${stat('Estimated encounter rate', pct(v.expectedEncounter), a.encounterN ? 'Smoothed estimate' : 'No known encounter results')}${stat('Observed encounter rate', pct(v.observedEncounter), a.encounterN ? `${a.hits} of ${a.encounterN} known-result sits` : 'No known encounter results')}${stat('Expected harvest success', pct(v.expected), a.n ? 'Smoothed estimate' : 'No stand effort logged')}${stat('Observed harvest success', pct(v.observed), a.n ? `${a.successful} of ${a.n} sits` : 'No hunts logged')}</div><div class="subhead">Hunting history · all years</div><div class="statgrid">${stat('Hunts logged', a.n)}${stat('Animals seen (recorded counts)', a.seen, a.knownSeen ? `${a.knownSeen} sits with known counts` : 'No counts recorded')}${stat('Animals harvested', a.total, a.historic ? `${a.historic} with unknown effort` : '')}${stat('Sightings / recorded sit', a.knownSeen ? (a.seen / a.knownSeen).toFixed(2) : '—', a.knownSeen ? `${a.knownSeen} sits with known counts` : 'No counts recorded')}</div><p class="hint">Sightings count even when no shot is taken. Enter zero only if you saw none; leave unknown counts blank. Harvest-only records affect rank slightly but not rates.</p>${standRecords(s)}<div class="subhead">Habitat model comparison</div><div class="statgrid">${stat('V4 habitat index', num(s[species + '_v4']), s[species + '_v4_rank'] ? `Rank #${s[species + '_v4_rank']}` : 'Not scored')}${stat('Original V3 index', num(s[species + '_v3']), s[species + '_v3_rank'] ? `Rank #${s[species + '_v3_rank']}` : 'Not scored')}${stat('Updated terrain proxy', num(s[species + '_terrain_v4']))}${stat('Updated forest structure proxy', num(s.structure_v4))}</div><div class="subhead">Original V3 factors</div>${factors.map(([n, f]) => feature(n, f == null ? null : f * 100)).join('')}${feature('American beech', s.beech_pct)}${feature('Red oak', s.oak_pct)}${feature('Conifer composition', s.conifer_pct)}${feature('Canopy closure', s.canopy_pct)}<p class="hint">2009 forest inventory · 75 m radius · ${pct(s.eligible_75m_fraction)} eligible dry-land coverage. Habitat indices are not probabilities. ${mode === 'adaptive' && a.encounterN ? `Rank adjustment: ${v.adjust >= 0 ? '+' : ''}${v.adjust.toFixed(1)} points from encounter results. ` : ''}${mode === 'adaptive' && v.bonus ? `Historical bonus: +${v.bonus} points.` : ''}</p>${forestMetrics(s.forest_update)}${regionalMetrics(species)}`;
     sectionizePanel('Stand overview');
     $('popBody').insertAdjacentHTML('afterbegin', `<div class="popactions"><button class="primary" id="logSit">+ Log hunt</button></div>`);
     $('logSit').onclick = () => openEntry('hunt', s.id, species);
@@ -897,11 +893,9 @@ function syncType() {
     $('harvestOnlyLabel').hidden = !harvested;
     if (!harvested) $('entryHarvestOnly').checked = false;
     const harvestOnly = harvested && $('entryHarvestOnly').checked;
-    $('hoursLabel').hidden = harvestOnly;
     $('seenLabel').hidden = harvestOnly || outcome === 'nothing';
     $('reasonLabel').hidden = outcome !== 'unable';
     $('entryReason').disabled = outcome !== 'unable';
-    $('entryHours').disabled = harvestOnly;
     $('entrySeen').disabled = harvestOnly || outcome === 'nothing';
     $('harvestLabel').hidden = !harvested;
     $('entryHarvest').disabled = !harvested;
@@ -932,7 +926,6 @@ function openEntry(type, stand, sp, r = null) {
     }
     $('entryType').value = outcome;
     $('entryHarvestOnly').checked = type === 'harvest';
-    $('entryHours').value = r?.hours ?? '';
     $('entrySeen').value = r?.seen ?? '';
     $('entryHarvest').value = r?.harvest ?? (type === 'harvest' ? 1 : 0);
     $('entryNotes').value = r?.notes ?? '';
@@ -965,7 +958,7 @@ $('entryForm').onsubmit = async (e) => {
         date: $('entryDate').value,
         type,
         outcome: ['seen_unknown', 'unknown'].includes(outcome) ? null : outcome,
-        hours: type === 'hunt' && $('entryHours').value !== '' ? Number($('entryHours').value) : null,
+        ...(editing === null ? { hours: null } : {}),
         seen: outcome === 'nothing' ? 0 : type === 'hunt' && $('entrySeen').value !== '' ? Number($('entrySeen').value) : null,
         harvest: outcome === 'harvested' ? Number($('entryHarvest').value) : 0,
         notes: $('entryNotes').value.trim(),
@@ -1033,13 +1026,11 @@ function renderHistory() {
     const rows = historyRows(),
         sits = rows.filter(r => r.type === 'hunt'),
         knownSeen = rows.filter(r => r.seen != null),
-        knownHours = sits.filter(r => r.hours != null),
         seen = knownSeen.reduce((t, r) => t + r.seen, 0),
-        hours = knownHours.reduce((t, r) => t + r.hours, 0),
         harvest = rows.reduce((t, r) => t + r.harvest, 0);
-    $('historyTotals').innerHTML = stat('Matching records', rows.length) + stat('Hunts logged', sits.length) + stat('Animals seen', knownSeen.length ? seen : '—', knownSeen.length + ' records with counts') + stat('Harvested', harvest) + stat('Known hours', knownHours.length ? Number(hours.toFixed(2)) : '—', knownHours.length + ' sits with hours');
+    $('historyTotals').innerHTML = stat('Matching records', rows.length) + stat('Hunts logged', sits.length) + stat('Animals seen', knownSeen.length ? seen : '—', knownSeen.length + ' records with counts') + stat('Harvested', harvest);
     $('historyStatus').textContent = `Showing ${rows.length} of ${logs.length} records · newest first`;
-    $('historyList').innerHTML = rows.length ? rows.map(r => `<tr><td data-label="Date">${esc(r.date)}</td><td data-label="Hunter">${esc(cloud.names[r.owner_id] || 'Camp member')}${r.owner_id === cloud.user.id ? ' (you)' : ''}</td><td data-label="Stand / species"><strong>${esc(byId.get(r.stand).name)}</strong><small>${r.species === 'deer' ? 'Deer' : 'Black bear'}</small></td><td data-label="Outcome">${esc(outcomeLabel(r))}</td><td data-label="Hours">${r.hours ?? '—'}</td><td data-label="Seen">${r.seen ?? '—'}</td><td data-label="Harvested">${r.harvest}</td><td data-label="Notes" class="record-notes">${esc(r.notes || '—')}</td><td data-label="Actions"><div class="history-row-actions">${canEdit(r) ? `<button type="button" data-edit="${esc(r.id)}">Edit</button><button type="button" data-delete="${esc(r.id)}">Delete</button>` : '<span class="muted">View only</span>'}</div></td></tr>`).join('') : '<tr><td colspan="9" class="empty">No records match the selected filters.</td></tr>';
+    $('historyList').innerHTML = rows.length ? rows.map(r => `<tr><td data-label="Date">${esc(r.date)}</td><td data-label="Hunter">${esc(cloud.names[r.owner_id] || 'Camp member')}${r.owner_id === cloud.user.id ? ' (you)' : ''}</td><td data-label="Stand / species"><strong>${esc(byId.get(r.stand).name)}</strong><small>${r.species === 'deer' ? 'Deer' : 'Black bear'}</small></td><td data-label="Outcome">${esc(outcomeLabel(r))}</td><td data-label="Seen">${r.seen ?? '—'}</td><td data-label="Harvested">${r.harvest}</td><td data-label="Notes" class="record-notes">${esc(r.notes || '—')}</td><td data-label="Actions"><div class="history-row-actions">${canEdit(r) ? `<button type="button" data-edit="${esc(r.id)}">Edit</button><button type="button" data-delete="${esc(r.id)}">Delete</button>` : '<span class="muted">View only</span>'}</div></td></tr>`).join('') : '<tr><td colspan="8" class="empty">No records match the selected filters.</td></tr>';
 }
 
 function closeMenu() {
