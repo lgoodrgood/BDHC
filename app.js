@@ -102,9 +102,35 @@ const plannerCompass=['N','NE','E','SE','S','SW','W','NW'];
 let planResults=[],planSelected=-1,planSpecies='deer',planMarkers=[],windCache=null,plannerWindLabel='';
 function plannerStatus(message){$('plannerStatus').textContent=message}
 async function historicalWind(month){
- // Rounded regional coordinate only; no private waypoint or records leave the app.
- if(!windCache){const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),30000);try{const years=[2021,2022,2023,2024,2025];const data=await Promise.all(years.map(async year=>{let q=new URLSearchParams({latitude:'45.8',longitude:'-79.5',start_date:year+'-09-01',end_date:year+'-11-30',hourly:'wind_direction_10m,wind_speed_10m',models:'era5_land',timezone:'America/Toronto'});let r=await fetch('https://archive-api.open-meteo.com/v1/archive?'+q,{signal:controller.signal});if(!r.ok)throw Error('Historical weather HTTP '+r.status);let j=await r.json();if(!j.hourly?.time||!j.hourly?.wind_direction_10m||!j.hourly?.wind_speed_10m)throw Error('Missing wind observations');return j.hourly}));windCache=data}finally{clearTimeout(timer)}}
- let counts=Array(8).fill(0),total=0,calm=0;for(const h of windCache)for(let i=0;i<h.time.length;i++){let t=h.time[i],hr=+t.slice(11,13),m=t.slice(5,7),d=h.wind_direction_10m[i],speed=h.wind_speed_10m[i];if(hr<6||hr>=19||(month!=='all'&&m!==month)||!Number.isFinite(d)||!Number.isFinite(speed))continue;if(speed<2){calm++;continue}counts[Math.round(d/45)%8]++;total++}if(total<100)throw Error('Not enough historical wind samples');return {weights:counts.map(c=>c/total),label:`ERA5-Land · 2021–2025 · 06:00–18:59 local · ${total.toLocaleString()} non-calm hourly samples (${calm} calm excluded)`};
+ // ERA5 provides 10 m wind speed and direction; ERA5-Land alone does not.
+ // Send rounded regional coordinates only, not private stands or hunt records.
+ if(!['all','09','10','11'].includes(month))throw Error('Invalid historical month');
+ if(!windCache){
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),30000);
+  try{
+   const years=[2021,2022,2023,2024,2025];
+   const data=await Promise.all(years.map(async year=>{
+    const q=new URLSearchParams({latitude:'45.8',longitude:'-79.5',start_date:year+'-09-01',end_date:year+'-11-30',hourly:'wind_direction_10m,wind_speed_10m',models:'era5',wind_speed_unit:'kmh',timezone:'America/Toronto'});
+    const r=await fetch('https://archive-api.open-meteo.com/v1/archive?'+q,{signal:controller.signal});
+    if(!r.ok)throw Error('Historical weather HTTP '+r.status+' ('+year+')');
+    const j=await r.json(),h=j.hourly;
+    if(!Array.isArray(h?.time)||!Array.isArray(h?.wind_direction_10m)||!Array.isArray(h?.wind_speed_10m)||h.time.length!==h.wind_direction_10m.length||h.time.length!==h.wind_speed_10m.length)throw Error('Missing or inconsistent wind arrays ('+year+')');
+    return h;
+   }));
+   windCache=data;
+  }finally{clearTimeout(timer)}
+ }
+ let counts=Array(8).fill(0),total=0,calm=0,missing=0,eligible=0;
+ for(const h of windCache)for(let i=0;i<h.time.length;i++){
+  const t=h.time[i],hr=+t.slice(11,13),m=t.slice(5,7),d=h.wind_direction_10m[i],speed=h.wind_speed_10m[i];
+  if(!Number.isFinite(hr)||hr<6||hr>=19||!['09','10','11'].includes(m)||(month!=='all'&&m!==month))continue;
+  eligible++;
+  if(!Number.isFinite(d)||!Number.isFinite(speed)||d<0||d>360||speed<0){missing++;continue}
+  if(speed<2){calm++;continue}
+  counts[Math.round(d/45)%8]++;total++;
+ }
+ if(total<100){windCache=null;throw Error(`Not enough historical wind samples: ${total} valid non-calm, ${missing} missing/invalid, ${calm} calm out of ${eligible} eligible hours (ERA5; need at least 100)`)}
+ return {weights:counts.map(c=>c/total),label:`ERA5 · 2021–2025 · 06:00–18:59 local · ${total.toLocaleString()} non-calm hourly samples (${calm} calm, ${missing} missing excluded)`};
 }
 function clearPlan(){planResults=[];planSelected=-1;planMarkers=[];$('plannerLayer').replaceChildren();$('plannerResults').replaceChildren();$('plannerWind').textContent='';$('clearPlan').hidden=true;plannerStatus('No analysis results.');if(scoutPoint)renderScout()}
 function pathForRoute(points){return points.map(([x,y],i)=>`${i?'L':'M'}${x},${y}`).join(' ')}
