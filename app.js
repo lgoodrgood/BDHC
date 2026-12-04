@@ -694,6 +694,7 @@ function render() {
     document.querySelectorAll('[data-species]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.species === species)));
     const q = $('search').value.trim().toLowerCase(), list = $('standList');
     list.innerHTML = values.filter(v => v.s.name.toLowerCase().includes(q)).map(v => `<button class="standrow ${selected === v.s.id ? 'selected' : ''}" data-stand="${v.s.id}"><span class="rank" style="--rank-color:${color(v)}">${v.rank ?? '—'}</span><span class="name">${esc(v.s.name)}<small>${v.a.n} sit${v.a.n !== 1 ? 's' : ''} · ${v.a.seen} seen · ${v.a.total} harvested</small></span><span class="score">${v.base == null ? '—' : (mode !== 'adaptive' ? v.base * 100 : v.index).toFixed(1)}</span></button>`).join('') || '<div class="empty">No matching stands.</div>';
+    drawPlan();
     renderMarkers(values);
     if (selected)
         renderPopup(values.find(v => v.s.id === selected), pool);
@@ -729,7 +730,7 @@ function sectionizePanel(firstTitle = 'Overview') {
     function start(title) {
         detail = document.createElement('details');
         detail.className = 'detail-section';
-        detail.open = panelSectionState.has(title) ? panelSectionState.get(title) : ['Overview', 'Stand overview', 'Hunting history · all years', 'Recorded hunts · all species'].includes(title);
+        detail.open = panelSectionState.has(title) ? panelSectionState.get(title) : ['Overview', 'Trail access', 'Habitat overview', 'Stand overview', 'Hunting history · all years', 'Recorded hunts · all species'].includes(title);
         const summary = document.createElement('summary');
         summary.textContent = title;
         detail.append(summary);
@@ -883,12 +884,13 @@ function renderCamp() {
     $('popBody').innerHTML = '<p class="hint">Original iHunter camp waypoint. Reference only: not ranked and not available for logging hunts.</p>';
 }
 
-function openScout(x, y) {
+function openScout(x, y, proposal = -1) {
     if (x < 0 || y < 0 || x >= D.width || y >= D.height)
         return;
     selected = null;
     campSelected = false;
-    scoutPoint = { x, y };
+    planSelected = proposal;
+    scoutPoint = { x, y, access: proposal < 0 ? scoutAccessAt(x, y) : null };
     $('popup').hidden = false;
     render();
 }
@@ -932,11 +934,11 @@ function renderScout() {
     const loc = {
         0: 'Unknown', 1: 'Forest', 2: 'Wetland', 3: 'Open water', 4: 'Other mapped land'
     }[land] || 'Unknown';
-    $('popBody').innerHTML = `<div class="notice"><strong>${esc(assessment)}</strong><br>${score == null ? 'No habitat rank assigned.' : `Habitat only: ${higher} of ${standScores.length} scored stands have a higher ${modelKey().toUpperCase()} index.`}</div><div class="statgrid">${stat('Habitat index', score == null ? '—' : (score * 100).toFixed(1), '75 m neighbourhood / 100')}${stat('Eligible coverage', pct(coverage), '75 m neighbourhood')}${stat('Elevation', format(elev, ' m', 1), 'Original terrain grid')}${stat('Slope', format(slope, '°', 1), 'Smoothed terrain')}${stat('Relative elevation', format(relief, ' m', 1), 'Compared with surrounding terrain')}${stat('Distance from BDHC', format(dist, ' m'))}${stat('Mapped land', loc)}${stat('Distance to wetland', format(wet, ' m'))}${stat('Distance to mapped water / stream', format(water, ' m'))}${stat('Forest age in 2009', format(age, ' yr'))}</div><div class="subhead">Local forest inventory · 2009</div>${feature('Canopy closure', canopy)}${feature('American beech', beech)}${feature('Red oak', oak)}${feature('Conifer composition', conifer)}<p class="hint">Forest percentages describe the inventory polygon at the selected grid cell, not the current tree cover. No recent aerial imagery, actual mast crop, access, wind, legal ownership or shooting safety assessed. The score uses habitat only; no hunt records are attributed to this point.</p>${D.forestUpdateVersion ? forestMetrics(Object.fromEntries(['closure_2025', 'closure_2010', 'closure_change', 'height_2025', 'age_2025', 'elev_2019', 'height_2019', 'tall_2019', 'broadleaf_2025', 'height_change'].map(n => [n, g(n)])), true) : ''}${regionalMetrics(species)}`;
+    $('popBody').innerHTML = `<div class="notice"><strong>${esc(assessment)}</strong><br>${score == null ? 'No habitat rank assigned.' : `Habitat only: ${higher} of ${standScores.length} scored stands have a higher ${modelKey().toUpperCase()} index.`}</div><div class="statgrid">${stat('Habitat index', score == null ? '—' : (score * 100).toFixed(1), '75 m neighbourhood / 100')}${stat('Eligible coverage', pct(coverage), '75 m neighbourhood')}${stat('Elevation', format(elev, ' m', 1), 'Original terrain grid')}${stat('Slope', format(slope, '°', 1), 'Smoothed terrain')}${stat('Relative elevation', format(relief, ' m', 1), 'Compared with surrounding terrain')}${stat('Distance from BDHC', format(dist, ' m'))}${stat('Mapped land', loc)}${stat('Distance to wetland', format(wet, ' m'))}${stat('Distance to mapped water / stream', format(water, ' m'))}${stat('Forest age in 2009', format(age, ' yr'))}</div><div class="subhead">Local forest inventory · 2009</div>${feature('Canopy closure', canopy)}${feature('American beech', beech)}${feature('Red oak', oak)}${feature('Conifer composition', conifer)}<p class="hint">Forest percentages describe the inventory polygon at the selected grid cell, not the current tree cover. No recent aerial imagery, actual mast crop, wind, legal ownership or shooting safety assessed. The score uses habitat only; no hunt records are attributed to this point.</p>${D.forestUpdateVersion ? forestMetrics(Object.fromEntries(['closure_2025', 'closure_2010', 'closure_change', 'height_2025', 'age_2025', 'elev_2019', 'height_2019', 'tall_2019', 'broadleaf_2025', 'height_change'].map(n => [n, g(n)])), true) : ''}${regionalMetrics(species)}`;
     const proposal = planResults[planSelected];
-    if (proposal && Math.hypot(proposal.x - x, proposal.y - y) < 1)
-        $('popBody').insertAdjacentHTML('afterbegin', plannerDetails(proposal, planSelected));
-    sectionizePanel('Overview');
+    $('popBody').insertAdjacentHTML('afterbegin', proposal
+        ? plannerDetails(proposal, planSelected) : scoutAccessDetails(scoutPoint.access));
+    sectionizePanel(proposal ? 'Overview' : 'Trail access');
 }
 
 function regionalMetrics(sp) {
@@ -1370,11 +1372,12 @@ $('importFile').onchange = async (e) => {
 // Stand planner: terrain, access and wind
 /* Stand planner: all geographic computations run locally after authentication. */
 
-function planStands(D, opt) {
+function buildTrailAccess(D, opt, shortestWalk = false) {
+    if (!D.camp || !D.scout?.fields || !D.trails?.length)
+        return { error: 'Camp, mapped trails, and terrain data are required to estimate access.' };
     const { cols: C, rows: R, step: S, fields } = D.scout,
         N = C * R,
-        dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]],
-        bins = Array.from({ length: 8 }, (_, i) => i * Math.PI / 4);
+        dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
     const decode = k => {
         const f = fields[k],
             v = Uint8Array.from(atob(f.data), c => c.charCodeAt(0)),
@@ -1389,10 +1392,7 @@ function planStands(D, opt) {
     const z = decode('elev_2019'),
         old = decode('elevation'),
         land = decode('land'),
-        inside = decode('inside'),
-        coverage = decode('coverage'),
-        hab = decode(opt.species + '_v4'),
-        slope = decode('slope');
+        inside = decode('inside');
     for (let i = 0; i < N; i++)
         if (!Number.isFinite(z[i]))
             z[i] = old[i];
@@ -1504,18 +1504,19 @@ function planStands(D, opt) {
             return top;
         }
     }
-    function search(seeds, atv, maxGrade, maxDist) {
+    function search(seeds, atv, maxGrade, maxDist, trailPoints = null) {
         let dist = new Float64Array(N).fill(Infinity),
             length = new Float64Array(N).fill(Infinity),
             peak = new Float32Array(N),
             prev = new Int32Array(N).fill(-1),
             root = new Int32Array(N).fill(-1),
             h = new Heap();
-        for (let i of seeds) {
-            dist[i] = 0;
-            length[i] = 0;
+        for (const i of seeds) {
+            const start = trailPoints?.get(i)?.distance ?? 0;
+            dist[i] = start;
+            length[i] = start;
             root[i] = i;
-            h.push([0, i]);
+            h.push([start, i]);
         }
         while (h.a.length) {
             let [cost, i] = h.pop();
@@ -1534,7 +1535,7 @@ function planStands(D, opt) {
                 let d = S * Math.hypot(dx, dy), grade = Math.abs(z[i] - z[j]) / d * 100;
                 if (grade > maxGrade || length[i] + d > maxDist)
                     continue;
-                let next = cost + d * (1 + 2 * (grade / maxGrade) ** 2);
+                let next = cost + (trailPoints ? d : d * (1 + 2 * (grade / maxGrade) ** 2));
                 if (next < dist[j]) {
                     dist[j] = next;
                     length[j] = length[i] + d;
@@ -1555,7 +1556,85 @@ function planStands(D, opt) {
             parking.push(i);
     if (!parking.length)
         return { error: 'No eligible parking cells connected to camp. Review mapped trails and crossings.' };
-    const walk = search(parking, false, opt.walkGrade, opt.maxWalk);
+    // Scout routes use walking distance as the cost and retain the trail sample for parking.
+    const trailPoints = shortestWalk ? new Map() : null;
+    if (trailPoints) {
+        for (const [x, y, i] of samples) {
+            if (inside[i] !== 1 || !Number.isFinite(atv.dist[i]))
+                continue;
+            const [cx, cy] = xy(i), distance = Math.hypot(x - cx, y - cy);
+            if (distance < (trailPoints.get(i)?.distance ?? Infinity))
+                trailPoints.set(i, { point: [x, y], distance });
+        }
+    }
+    const walk = search(parking, false, opt.walkGrade, opt.maxWalk, trailPoints);
+    function route(i, prev) {
+        const points = [];
+        while (i >= 0) {
+            points.push(xy(i));
+            i = prev[i];
+        }
+        return points;
+    }
+    return { atv, walk, originDist, parking, trailPoints, cell, xy, safe, inside, trailDistance, decode, route };
+}
+
+const scoutAccessDefaults = {
+    atvGrade: +$('planATV').defaultValue,
+    walkGrade: +$('planWalkGrade').defaultValue,
+    maxWalk: +$('planMaxWalk').defaultValue
+};
+let scoutTrailAccess;
+
+function scoutAccessAt(x, y) {
+    if (!scoutTrailAccess) {
+        try {
+            scoutTrailAccess = buildTrailAccess(D, scoutAccessDefaults, true);
+        }
+        catch (error) {
+            console.error('Could not build scout trail access', error);
+            scoutTrailAccess = { error: 'Trail routing data could not be loaded.' };
+        }
+    }
+    if (scoutTrailAccess.error)
+        return scoutTrailAccess;
+    return routeToScoutPoint(scoutTrailAccess, scoutAccessDefaults.maxWalk, x, y);
+}
+
+function routeToScoutPoint(access, maxWalk, x, y) {
+    const { atv, walk, trailPoints, cell, xy, safe, inside, route } = access;
+    const i = cell(x, y);
+    if (!safe(i) || inside[i] !== 1)
+        return { error: 'This point is outside mapped dry land on the property.' };
+    const [cx, cy] = xy(i), endpointDistance = Math.hypot(x - cx, y - cy);
+    const park = walk.root[i];
+    if (park < 0 || walk.length[i] + endpointDistance > maxWalk)
+        return { error: `No mapped route from camp fits the ${maxWalk} m walking limit and grade limits.` };
+
+    const atvRoute = route(park, atv.prev).reverse(), walkRoute = route(i, walk.prev).reverse();
+    const { point, distance } = trailPoints.get(park);
+    if (distance) {
+        atvRoute.push(point);
+        walkRoute.unshift(point);
+    }
+    if (endpointDistance)
+        walkRoute.push([x, y]);
+    return {
+        atvRoute, walkRoute, atvLength: atv.length[park] + distance,
+        walkLength: walk.length[i] + endpointDistance, atvPeak: atv.peak[park], walkPeak: walk.peak[i]
+    };
+}
+
+function planStands(D, opt) {
+    const access = buildTrailAccess(D, opt);
+    if (access.error)
+        return access;
+    const { atv, walk, originDist, parking, cell, xy, safe, inside, trailDistance, decode, route } = access;
+    const { cols: C, rows: R } = D.scout, N = C * R,
+        bins = Array.from({ length: 8 }, (_, i) => i * Math.PI / 4),
+        coverage = decode('coverage'),
+        hab = decode(opt.species + '_v4'),
+        slope = decode('slope');
     let scores = [];
     for (let i = 0; i < N; i++)
         if (inside[i] === 1 && safe(i) && coverage[i] >= .5 && Number.isFinite(hab[i]))
@@ -1582,14 +1661,6 @@ function planStands(D, opt) {
                 w += weight;
             }
         return w ? v / w : .5;
-    }
-    function route(i, p) {
-        let a = [];
-        while (i >= 0) {
-            a.push(xy(i));
-            i = p[i];
-        }
-        return a;
     }
     let candidates = [], reachable = 0;
     for (let r = 1; r < R; r += 3)
@@ -1654,6 +1725,7 @@ let planResults = [],
     planMarkers = [],
     windCache = null,
     plannerWindLabel = '';
+let drawnPlanResults, drawnPlanSelection, drawnScoutAccess;
 
 function plannerStatus(message) {
     $('plannerStatus').textContent = message;
@@ -1727,12 +1799,13 @@ async function historicalWind(month) {
 function clearPlan() {
     planResults = [];
     planSelected = -1;
-    planMarkers = [];
-    $('plannerLayer').replaceChildren();
     $('plannerResults').replaceChildren();
     $('plannerWind').textContent = '';
     $('clearPlan').hidden = true;
     plannerStatus('No analysis results.');
+    if (scoutPoint && !scoutPoint.access)
+        scoutPoint.access = scoutAccessAt(scoutPoint.x, scoutPoint.y);
+    drawPlan();
     if (scoutPoint)
         renderScout();
 }
@@ -1742,11 +1815,17 @@ function pathForRoute(points) {
 }
 
 function drawPlan() {
+    const access = scoutPoint?.access;
+    if (planResults === drawnPlanResults && planSelected === drawnPlanSelection && access === drawnScoutAccess)
+        return;
+    drawnPlanResults = planResults;
+    drawnPlanSelection = planSelected;
+    drawnScoutAccess = access;
     const layer = $('plannerLayer');
     layer.replaceChildren();
     planMarkers = [];
-    const chosen = planResults[planSelected];
-    if (chosen) {
+    const chosen = access || planResults[planSelected];
+    if (chosen?.walkRoute) {
         for (const [route, color, dash] of [[chosen.atvRoute, '#6c3cc2', ''], [chosen.walkRoute, '#e67e22', '6 5']])
             element('path', {
                 d: pathForRoute(route),
@@ -1822,16 +1901,20 @@ function scalePlanMarkers() {
 }
 
 function selectPlan(i) {
-    planSelected = i;
     const p = planResults[i];
     if (!p)
         return;
     if ($('plannerDialog').open)
         $('plannerDialog').close();
     species = planSpecies;
-    drawPlan();
     center(p);
-    openScout(p.x, p.y);
+    openScout(p.x, p.y, i);
+}
+
+function scoutAccessDetails(access) {
+    if (access.error)
+        return `<div class="notice">${esc(access.error)}</div><div class="subhead">Habitat overview</div>`;
+    return `<p class="hint">Purple: ATV from the mapped camp trail. Dashed orange: walk from parking (P).</p><div class="statgrid">${stat('Walking distance', Math.round(access.walkLength) + ' m', `${scoutAccessDefaults.maxWalk} m limit · ${access.walkPeak.toFixed(1)}% peak grade`)}${stat('ATV trail distance', Math.round(access.atvLength) + ' m', `${access.atvPeak.toFixed(1)}% peak grade`)}</div><p class="hint">Estimated from mapped trails and terrain. Check access and trail conditions on the ground.</p><div class="subhead">Habitat overview</div>`;
 }
 
 function plannerDetails(p, i) {
