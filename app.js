@@ -993,10 +993,38 @@ document.querySelectorAll('[data-layer]').forEach(c => c.onchange = () => $(c.da
 $('zoomIn').onclick = () => zoom(.7);
 $('zoomOut').onclick = () => zoom(1.42);
 $('resetMap').onclick = () => resetView(true);
+const zoomHint = $('zoomHint');
+let zoomHintTimer, nextZoomHintAt = 0, lastWheelAt = -Infinity;
+
+function hideZoomHint() {
+    clearTimeout(zoomHintTimer);
+    zoomHint.classList.remove('visible');
+}
+
+window.addEventListener('keydown', e => {
+    if (e.key === 'Shift')
+        hideZoomHint();
+});
+
 svg.addEventListener('wheel', e => {
+    // Some browsers report Shift + vertical scrolling on the horizontal axis.
+    const delta = e.deltaY || e.deltaX;
+    if (!delta)
+        return;
+    const now = performance.now(), freshScroll = now - lastWheelAt > 500;
+    lastWheelAt = now;
+    if (!e.shiftKey) {
+        if (freshScroll && now >= nextZoomHintAt) {
+            nextZoomHintAt = now + 6500;
+            zoomHint.classList.add('visible');
+            zoomHintTimer = setTimeout(hideZoomHint, 2400);
+        }
+        return;
+    }
     e.preventDefault();
+    hideZoomHint();
     const r = svg.getBoundingClientRect();
-    zoom(e.deltaY < 0 ? .82 : 1.22, (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
+    zoom(delta < 0 ? .82 : 1.22, (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
 }, { passive: false });
 let pointers = new Map(), drag = null, tap = null;
 svg.addEventListener('pointerdown', e => {
