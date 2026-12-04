@@ -5,9 +5,11 @@ const D = window.EAGLE_DATA,
     $ = id => document.getElementById(id),
     svg = $('map'),
     NS = 'http://www.w3.org/2000/svg';
-D.stands = D.stands.filter(s => s.id !== 's03');
-const cloud = window.ATLAS_CLOUD, byId = new Map(D.stands.map(s => [s.id, s]));
-const originalStandNames = new Map(D.stands.map(s => [s.id, s.name]));
+const mapStands = D.stands.filter(s => s.id !== 's03');
+const tower = mapStands.find(s => s.name.trim().toLowerCase() === 'tower');
+D.stands = mapStands.filter(s => s !== tower);
+const cloud = window.ATLAS_CLOUD, byId = new Map(mapStands.map(s => [s.id, s]));
+const originalStandNames = new Map(mapStands.map(s => [s.id, s.name]));
 let standNamesAvailable = cloud.initialStandNames !== null;
 applyStandNames(cloud.initialStandNames);
 
@@ -87,7 +89,7 @@ function canEdit(r) {
 
 function applyStandNames(rows) {
     const names = new Map((rows ?? []).map(r => [r.stand_id, r.name]));
-    for (const stand of D.stands)
+    for (const stand of mapStands)
         stand.name = names.get(stand.id) ?? originalStandNames.get(stand.id);
 }
 
@@ -138,7 +140,7 @@ function aggregate(rows) {
 const modelKey = () => mode === 'legacy' ? 'v3' : 'v4';
 
 function calc(sp) {
-    const pool = aggregate(logs.filter(r => r.species === sp));
+    const pool = aggregate(logs.filter(r => r.species === sp && r.stand !== tower?.id));
     // Weak neutral regularizer for the camp encounter reference (two hypothetical sits).
     const prior = (pool.hits + 1) / (pool.encounterN + 2),
         harvestPrior = pool.n ? pool.successful / pool.n : null;
@@ -252,7 +254,7 @@ function drawStatic() {
         element('title', {}, el).textContent = t.name;
     }
 }
-let scoutPoint = null, campSelected = false;
+let scoutPoint = null, selectedReference = null;
 let view, homeFrame, fit, mapWidth, mapHeight, markerGroups = [];
 const markerLayer = $('markerLayer'), edgeMarkerLayer = $('edgeMarkerLayer');
 const mapOverlays = [...svg.parentElement.querySelectorAll('.maptools, .north, .scale, .legend, .imagery-credit')];
@@ -497,50 +499,8 @@ function renderMarkers(values) {
         });
         markerGroups.push({ g, s, label, radius, description });
     }
-    if (D.camp) {
-        const s = D.camp,
-            g = element('g', {
-            class: 'standmarker campmarker',
-            tabindex: 0,
-            role: 'button',
-            'aria-label': s.name
-        }, markerLayer);
-        element('rect', {
-            x: -11,
-            y: -11,
-            width: 22,
-            height: 22,
-            rx: 5,
-            fill: '#315f9c',
-            stroke: '#fff',
-            'stroke-width': 2
-        }, g);
-        element('path', { d: 'M-7 0 L0 -6 L7 0 V7 H2 V2 H-2 V7 H-7 Z', fill: '#fff', 'pointer-events': 'none' }, g);
-        const label = element('text', {
-            x: 15,
-            y: 4,
-            'font-size': 12,
-            'font-weight': 800,
-            fill: '#234c83',
-            stroke: '#fff',
-            'stroke-width': 3.5,
-            'paint-order': 'stroke',
-            'pointer-events': 'none'
-        }, g);
-        label.textContent = 'BDHC';
-        element('title', {}, g).textContent = s.name;
-        g.addEventListener('click', e => {
-            e.stopPropagation();
-            openCamp();
-        });
-        g.addEventListener('keydown', e => {
-            if (['Enter', ' '].includes(e.key)) {
-                e.preventDefault();
-                openCamp();
-            }
-        });
-        markerGroups.push({ g, s, label });
-    }
+    for (const reference of mapReferences)
+        renderReferenceMarker(reference);
     if (scoutPoint) {
         const s = scoutPoint, g = element('g', { 'pointer-events': 'none' }, markerLayer);
         element('circle', {
@@ -664,7 +624,7 @@ $('basemapSelector').onchange = () => {
 
 function openStand(id, focusMarker = false) {
     scoutPoint = null;
-    campSelected = false;
+    selectedReference = null;
     selected = id;
     $('popupTabs').hidden = false;
     $('popKicker').textContent = 'STAND DETAILS';
@@ -682,7 +642,7 @@ function openStand(id, focusMarker = false) {
 function closeStand() {
     selected = null;
     scoutPoint = null;
-    campSelected = false;
+    selectedReference = null;
     $('popup').hidden = true;
     render();
 }
@@ -700,8 +660,8 @@ function render() {
         renderPopup(values.find(v => v.s.id === selected), pool);
     else if (scoutPoint)
         renderScout();
-    else if (campSelected)
-        renderCamp();
+    else if (selectedReference)
+        renderReference(selectedReference);
     if (!$('historyPage').hidden)
         renderHistory();
 }
@@ -867,28 +827,74 @@ function gridValue(name, x, y) {
     return q === -32768 ? null : q / f.scale;
 }
 
-function openCamp() {
+const mapReferences = [
+    {
+        location: D.camp, label: 'BDHC', title: 'Camp reference',
+        symbol: 'M-7 0 L0 -6 L7 0 V7 H2 V2 H-2 V7 H-7 Z', filled: true
+    },
+    {
+        location: tower, title: 'Radio tower',
+        symbol: 'M0 -2 L-4 7 M0 -2 L4 7 M-3 4 H3 M0 -2 V-6 M-4 -8 Q-8 -4 -4 0 M4 -8 Q8 -4 4 0'
+    }
+].filter(reference => reference.location);
+
+function renderReferenceMarker(reference) {
+    const s = reference.location;
+    const g = element('g', {
+        class: 'standmarker reference-marker', tabindex: 0, role: 'button',
+        'aria-label': reference.label ? s.name : `${s.name}, ${reference.title.toLowerCase()}`
+    }, markerLayer);
+    element('rect', {
+        x: -11, y: -11, width: 22, height: 22, rx: 5, fill: '#315f9c', stroke: '#fff', 'stroke-width': 2
+    }, g);
+    element('path', {
+        d: reference.symbol, fill: reference.filled ? '#fff' : 'none',
+        stroke: reference.filled ? 'none' : '#fff', 'stroke-width': 1.4,
+        'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'pointer-events': 'none'
+    }, g);
+    const label = element('text', {
+        x: 15, y: 4, 'font-size': 12, 'font-weight': 800, fill: '#234c83',
+        stroke: '#fff', 'stroke-width': 3.5, 'paint-order': 'stroke', 'pointer-events': 'none'
+    }, g);
+    label.textContent = reference.label ?? s.name;
+    element('title', {}, g).textContent = s.name;
+    g.onclick = event => {
+        event.stopPropagation();
+        openReference(reference);
+    };
+    g.onkeydown = event => {
+        if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            openReference(reference);
+            reference.marker.focus({ preventScroll: true });
+        }
+    };
+    reference.marker = g;
+    markerGroups.push({ g, s, label });
+}
+
+function openReference(reference) {
     selected = null;
     scoutPoint = null;
-    campSelected = true;
+    selectedReference = reference;
     $('popup').hidden = false;
     render();
 }
 
-function renderCamp() {
-    const c = D.camp;
-    $('popKicker').textContent = 'CAMP REFERENCE';
-    $('popName').textContent = c.name;
-    $('popLocation').textContent = `${c.latitude.toFixed(6)}, ${c.longitude.toFixed(6)}`;
+function renderReference(reference) {
+    const s = reference.location;
+    $('popKicker').textContent = reference.title.toUpperCase();
+    $('popName').textContent = s.name;
+    $('popLocation').textContent = `${s.latitude.toFixed(6)}, ${s.longitude.toFixed(6)}`;
     $('popupTabs').hidden = true;
-    $('popBody').innerHTML = '<p class="hint">Original iHunter camp waypoint. Reference only: not ranked and not available for logging hunts.</p>';
+    $('popBody').innerHTML = '<p class="hint">Map reference only.</p>';
 }
 
 function openScout(x, y, proposal = -1) {
     if (x < 0 || y < 0 || x >= D.width || y >= D.height)
         return;
     selected = null;
-    campSelected = false;
+    selectedReference = null;
     planSelected = proposal;
     scoutPoint = { x, y, access: proposal < 0 ? scoutAccessAt(x, y) : null };
     $('popup').hidden = false;
@@ -1093,7 +1099,8 @@ function openEntry(type, stand, sp, r = null) {
     editing = r?.id ?? null;
     $('entryForm').reset();
     $('entryTitle').textContent = r ? 'Edit record' : 'Log a hunt';
-    $('entryStand').innerHTML = [...D.stands].sort((a, b) => a.name.localeCompare(b.name)).map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
+    const locations = tower && r?.stand === tower.id ? mapStands : D.stands;
+    $('entryStand').innerHTML = [...locations].sort((a, b) => a.name.localeCompare(b.name)).map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
     $('entryStand').value = stand || D.stands[0].id;
     $('entrySpecies').value = sp;
     $('entryDate').value = r?.date || dateNow();
@@ -1161,15 +1168,17 @@ $('entryForm').onsubmit = async (e) => {
         logs.push(saved);
         $('entryDialog').close();
         scoutPoint = null;
-        campSelected = false;
-        selected = r.stand;
-        $('popupTabs').hidden = false;
-        $('popKicker').textContent = 'STAND DETAILS';
+        selectedReference = mapReferences.find(reference => reference.location.id === r.stand) ?? null;
+        selected = selectedReference ? null : r.stand;
+        if (selected) {
+            $('popupTabs').hidden = false;
+            $('popKicker').textContent = 'STAND DETAILS';
+        }
         species = r.species;
         $('popup').hidden = false;
         render();
         status('Saved to shared database');
-        toast('Record saved. Rankings updated.');
+        toast(selectedReference ? 'Record saved.' : 'Record saved. Rankings updated.');
     }
     catch (err) {
         toast('Save failed: ' + err.message);
@@ -1197,7 +1206,8 @@ function historyRows() {
 }
 
 function renderHistory() {
-    fillFilter('historyStand', 'All stands', [...D.stands].sort((a, b) => a.name.localeCompare(b.name)).map(s => [s.id, s.name]));
+    const locations = tower && logs.some(r => r.stand === tower.id) ? mapStands : D.stands;
+    fillFilter('historyStand', 'All stands', [...locations].sort((a, b) => a.name.localeCompare(b.name)).map(s => [s.id, s.name]));
     fillFilter('historyYear', 'All years', [...new Set(logs.map(r => r.date.slice(0, 4)))].sort().reverse().map(y => [y, y]));
     const hunters = new Set([...Object.keys(cloud.names), ...logs.map(r => r.owner_id).filter(Boolean)]);
     fillFilter('historyHunter', 'All hunters', [...hunters].map(id => [id, (cloud.names[id] || 'Former member ' + id.slice(0, 8)) + (id === cloud.user.id ? ' (you)' : '')]).sort((a, b) => a[1].localeCompare(b[1])));
