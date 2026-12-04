@@ -10,6 +10,7 @@ const tower = mapStands.find(s => s.name.trim().toLowerCase() === 'tower');
 D.stands = mapStands.filter(s => s !== tower);
 const cloud = window.ATLAS_CLOUD, byId = new Map(mapStands.map(s => [s.id, s]));
 const originalStandNames = new Map(mapStands.map(s => [s.id, s.name]));
+const stackedMap = matchMedia('(max-width: 760px)');
 let standNamesAvailable = cloud.initialStandNames !== null;
 applyStandNames(cloud.initialStandNames);
 
@@ -622,13 +623,20 @@ $('basemapSelector').onchange = () => {
 
 // Stand details and map selection
 
+function showMapDetails() {
+    if (stackedMap.matches && !$('rankSidebar').hidden)
+        setRankings(false, false);
+    $('popup').hidden = false;
+    $('popup').scrollTop = 0;
+}
+
 function openStand(id, focusMarker = false) {
     scoutPoint = null;
     selectedReference = null;
     selected = id;
     $('popupTabs').hidden = false;
     $('popKicker').textContent = 'STAND DETAILS';
-    $('popup').hidden = false;
+    showMapDetails();
     render();
     requestAnimationFrame(() => {
         if (selected !== id)
@@ -877,7 +885,7 @@ function openReference(reference) {
     selected = null;
     scoutPoint = null;
     selectedReference = reference;
-    $('popup').hidden = false;
+    showMapDetails();
     render();
 }
 
@@ -897,7 +905,7 @@ function openScout(x, y, proposal = -1) {
     selectedReference = null;
     planSelected = proposal;
     scoutPoint = { x, y, access: proposal < 0 ? scoutAccessAt(x, y) : null };
-    $('popup').hidden = false;
+    showMapDetails();
     render();
 }
 
@@ -972,7 +980,7 @@ $('popupTabs').addEventListener('click', e => {
 $('standList').addEventListener('click', e => {
     const b = e.target.closest('[data-stand]');
     if (b)
-        openStand(b.dataset.stand);
+        openStand(b.dataset.stand, e.detail === 0);
 });
 $('closePopup').onclick = closeStand;
 $('search').oninput = render;
@@ -1175,7 +1183,7 @@ $('entryForm').onsubmit = async (e) => {
             $('popKicker').textContent = 'STAND DETAILS';
         }
         species = r.species;
-        $('popup').hidden = false;
+        showMapDetails();
         render();
         status('Saved to shared database');
         toast(selectedReference ? 'Record saved.' : 'Record saved. Rankings updated.');
@@ -1234,8 +1242,9 @@ function showPage(page) {
     $('historyBtn').setAttribute('aria-current', history ? 'page' : 'false');
     $('mapNav').setAttribute('aria-current', history ? 'false' : 'page');
     if (history) {
+        $('historyPage').scrollTop = 0;
         renderHistory();
-        $('historyHeading').focus();
+        $('historyHeading').focus({ preventScroll: true });
     }
     else {
         requestAnimationFrame(() => {
@@ -1245,7 +1254,6 @@ function showPage(page) {
             }
         });
     }
-    window.scrollTo(0, 0);
 }
 $('menuToggle').onclick = () => {
     $('navMenu').showModal();
@@ -1270,11 +1278,15 @@ $('navMethod').onclick = () => {
     $('methodDialog').showModal();
 };
 
-function setRankings(show) {
+function setRankings(show, remember = true) {
+    if (show && stackedMap.matches && !$('popup').hidden)
+        closeStand();
     $('rankSidebar').hidden = !show;
     $('dashboard').classList.toggle('rankings-hidden', !show);
     $('toggleRankings').setAttribute('aria-expanded', String(show));
     $('toggleRankings').title = show ? 'Hide stand rankings' : 'Show stand rankings';
+    if (!remember)
+        return;
     try {
         localStorage.setItem('eagle-rankings-visible', String(show));
     }
@@ -1287,6 +1299,10 @@ try {
 catch {
     setRankings(false);
 }
+stackedMap.addEventListener('change', () => {
+    if (stackedMap.matches && !$('popup').hidden)
+        setRankings(false, false);
+});
 $('toggleRankings').onclick = () => setRankings($('rankSidebar').hidden);
 $('hideRankings').onclick = () => {
     setRankings(false);
@@ -1337,7 +1353,7 @@ $('exportBtn').onclick = () => {
         url = URL.createObjectURL(blob),
         a = document.createElement('a');
     a.href = url;
-    a.download = `eagle-lake-hunts-${dateNow()}.json`;
+    a.download = `broken-door-hunts-${dateNow()}.json`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     toast('Log exported.');
@@ -1355,7 +1371,7 @@ $('importFile').onchange = async (e) => {
             throw Error('File exceeds 10 MB');
         const j = JSON.parse(await f.text());
         if (j.format !== 'eagle-lake-hunts' || j.version !== 1 || !Array.isArray(j.records) || j.records.some(r => !validate(r)))
-            throw Error('Not a valid Eagle Lake log');
+            throw Error('Not a valid Broken Door hunt log');
         if (busy)
             throw Error('Another operation is running');
         if (!confirm('Import missing records as your own? Existing records will not change.'))
