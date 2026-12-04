@@ -253,40 +253,155 @@ function drawStatic() {
     }
 }
 let scoutPoint = null, campSelected = false;
-let view = {
-    x: 0, y: 0, w: D.width, h: D.height
-}, fit = { ...view }, markerGroups = [];
+let view, homeFrame, fit, mapWidth, mapHeight, markerGroups = [];
+const markerLayer = $('markerLayer'), edgeMarkerLayer = $('edgeMarkerLayer');
+const mapOverlays = [...svg.parentElement.querySelectorAll('.maptools, .north, .scale, .legend, .imagery-credit')];
 
-function resetView() {
-    const aspect = svg.clientWidth / Math.max(1, svg.clientHeight), padding = 80;
-    let w = D.width + padding * 2, h = D.height + padding * 2;
-    if (w / h < aspect)
-        w = h * aspect;
+function mapFrame(width, height, overview) {
+    const scale = overview
+        ? Math.max((D.width + 160) / width, (D.height + 160) / height)
+        : Math.min(D.width / width, D.height / height);
+    const w = width * scale, h = height * scale;
+    return { x: (D.width - w) / 2, y: (D.height - h) / 2, w, h };
+}
+
+function centerFrame(frame, x, y, factor = 1) {
+    const w = frame.w * factor, h = frame.h * factor;
+    return { x: x - w / 2, y: y - h / 2, w, h };
+}
+
+function resizeView() {
+    const width = svg.clientWidth, height = svg.clientHeight;
+    if (!width || !height || (width === mapWidth && height === mapHeight))
+        return false;
+    const previous = homeFrame;
+    const wasOverview = view && view.x === fit.x && view.y === fit.y && view.w === fit.w;
+    mapWidth = width;
+    mapHeight = height;
+    homeFrame = mapFrame(width, height, false);
+    fit = mapFrame(width, height, true);
+    if (wasOverview)
+        view = { ...fit };
+    else if (view) {
+        const factor = clamp(view.w / previous.w, 1 / 12, fit.w * 2 / homeFrame.w);
+        view = centerFrame(homeFrame, view.x + view.w / 2, view.y + view.h / 2, factor);
+    }
     else
-        h = w / aspect;
-    fit = {
-        x: (D.width - w) / 2, y: (D.height - h) / 2, w, h
-    };
-    view = { ...fit };
+        view = { ...homeFrame };
+    return true;
+}
+
+function resetView(overview = false) {
+    resizeView();
+    view = { ...(overview ? fit : homeFrame) };
     updateView();
+}
+
+function edgePositions(markers, width, height, obstacles) {
+    // Work in screen pixels so badges and gaps stay the same size at every zoom level.
+    const inset = Math.min(29, width / 4, height / 4);
+    const spanX = width - 2 * inset, spanY = height - 2 * inset;
+    const perimeter = 2 * (spanX + spanY);
+    const placed = [];
+    const positions = new Map();
+
+    function pointAt(distance) {
+        const d = (distance % perimeter + perimeter) % perimeter;
+        if (d <= spanX) return { x: inset + d, y: inset };
+        if (d <= spanX + spanY) return { x: width - inset, y: inset + d - spanX };
+        if (d <= 2 * spanX + spanY) return { x: width - inset - (d - spanX - spanY), y: height - inset };
+        return { x: inset, y: height - inset - (d - 2 * spanX - spanY) };
+    }
+
+    for (const marker of markers) {
+        const dx = marker.x - width / 2, dy = marker.y - height / 2;
+        const tx = spanX / 2 / Math.abs(dx), ty = spanY / 2 / Math.abs(dy);
+        const t = Math.min(tx, ty);
+        const x = spanX / 2 + dx * t, y = spanY / 2 + dy * t;
+        let preferred;
+        if (ty <= tx)
+            preferred = dy < 0 ? x : 2 * spanX + spanY - x;
+        else
+            preferred = dx > 0 ? spanX + y : perimeter - y;
+
+        const r = marker.radius * .74 + 3;
+        const isClear = candidate => obstacles.every(rect =>
+            candidate.x + r <= rect.left || candidate.x - r >= rect.right
+            || candidate.y + r <= rect.top || candidate.y - r >= rect.bottom)
+            && placed.every(p => Math.hypot(candidate.x - p.x, candidate.y - p.y) >= r + p.r);
+        let position;
+        // Use a second row when a narrow viewport runs out of room at the edge.
+        const innerOffset = Math.min(45, spanX / 4, spanY / 4);
+        for (const offset of [0, innerOffset]) {
+            for (let step = 0; step * 5 <= perimeter / 2 && !position; step++) {
+                const distances = step ? [preferred - step * 5, preferred + step * 5] : [preferred];
+                position = distances.map(d => {
+                    const point = pointAt(d);
+                    return {
+                        x: point.x + offset * (width - 2 * point.x) / spanX,
+                        y: point.y + offset * (height - 2 * point.y) / spanY
+                    };
+                }).find(isClear);
+            }
+            if (position)
+                break;
+        }
+        position ??= pointAt(preferred);
+        placed.push({ ...position, r });
+        positions.set(marker.g, position);
+    }
+    return positions;
 }
 
 function updateView() {
     svg.setAttribute('viewBox', `${view.x} ${view.y} ${view.w} ${view.h}`);
-    let scale = view.w / Math.max(1, svg.clientWidth);
-    for (const { g, s, label } of markerGroups) {
-        g.setAttribute('transform', `translate(${s.x} ${s.y}) scale(${scale})`);
-        label.style.display = $('labelsToggle').checked ? '' : 'none';
+    const scale = view.w / mapWidth;
+    const offscreen = [];
+    for (const { g, s, radius } of markerGroups) {
+        if (!radius)
+            continue;
+        const x = (s.x - view.x) / scale, y = (s.y - view.y) / scale;
+        if (x < radius || x > mapWidth - radius || y < radius || y > mapHeight - radius)
+            offscreen.push({ g, x, y, radius, id: s.id });
     }
-    let target = scale * 90,
-        distance = [10, 20, 50, 100, 200, 500, 1000, 2000].reduce((a, b) => Math.abs(b - target) < Math.abs(a - target) ? b : a);
+    offscreen.sort((a, b) => a.id.localeCompare(b.id));
+    let edges = new Map();
+    if (offscreen.length) {
+        const bounds = svg.getBoundingClientRect();
+        const obstacles = mapOverlays.filter(overlay => !overlay.hidden).map(overlay => {
+            const rect = overlay.getBoundingClientRect();
+            return { left: rect.left - bounds.left, right: rect.right - bounds.left,
+                top: rect.top - bounds.top, bottom: rect.bottom - bounds.top };
+        });
+        edges = edgePositions(offscreen, mapWidth, mapHeight, obstacles);
+    }
+    const showLabels = $('labelsToggle').checked;
+    for (const { g, s, label, radius, description } of markerGroups) {
+        const edge = edges.get(g);
+        if (radius) {
+            const layer = edge ? edgeMarkerLayer : markerLayer;
+            if (g.parentNode !== layer) {
+                const focused = document.activeElement === g;
+                layer.append(g);
+                if (focused)
+                    g.focus({ preventScroll: true });
+            }
+            g.setAttribute('aria-label', edge ? `${description}, off screen. Center on stand` : description);
+        }
+        const x = edge ? view.x + edge.x * scale : s.x;
+        const y = edge ? view.y + edge.y * scale : s.y;
+        g.setAttribute('transform', `translate(${x} ${y}) scale(${scale * (edge ? .74 : 1)})`);
+        label.style.display = showLabels && !edge ? '' : 'none';
+    }
+    const target = scale * 90;
+    const distance = [10, 20, 50, 100, 200, 500, 1000, 2000].reduce((a, b) => Math.abs(b - target) < Math.abs(a - target) ? b : a);
     $('scaleBar').style.width = `${distance / scale}px`;
     $('scaleText').textContent = distance >= 1000 ? `${distance / 1000} km` : `${distance} m`;
     scalePlanMarkers();
 }
 
 function zoom(f, px = .5, py = .5) {
-    const w = clamp(view.w * f, fit.w / 12, fit.w * 2), h = w * view.h / view.w;
+    const w = clamp(view.w * f, homeFrame.w / 12, fit.w * 2), h = w * view.h / view.w;
     view.x += (view.w - w) * px;
     view.y += (view.h - h) * py;
     view.w = w;
@@ -295,10 +410,8 @@ function zoom(f, px = .5, py = .5) {
 }
 
 function center(s) {
-    if (view.w > fit.w * .62)
-        zoom(.61);
-    view.x = s.x - view.w * .43;
-    view.y = s.y - view.h * .45;
+    resizeView();
+    view = centerFrame(homeFrame, s.x, s.y, Math.min(1, view.w / homeFrame.w));
     updateView();
 }
 
@@ -330,19 +443,21 @@ function standAcronyms(stands) {
 
 function renderMarkers(values) {
     const acronyms = standAcronyms(D.stands);
-    $('markerLayer').replaceChildren();
+    markerLayer.replaceChildren();
+    edgeMarkerLayer.replaceChildren();
     markerGroups = [];
     for (const v of [...values].reverse()) {
         const s = v.s,
             abbr = acronyms.get(s.id),
             radius = Math.max(16, 6 + abbr.length * 4),
+            description = `${s.name}, ${v.rank ? 'rank ' + v.rank : 'unranked'}`,
             g = element('g', {
             class: `standmarker${selected === s.id ? ' selected' : ''}`,
             tabindex: 0,
             role: 'button',
-            'aria-label': `${s.name}, ${v.rank ? 'rank ' + v.rank : 'unranked'}`,
+            'aria-label': description,
             'data-stand-id': s.id
-        }, $('markerLayer'));
+        }, markerLayer);
         element('circle', {
             r: radius, fill: color(v), stroke: '#fff', 'stroke-width': 2.1
         }, g);
@@ -371,16 +486,16 @@ function renderMarkers(values) {
         element('title', {}, g).textContent = s.name;
         g.addEventListener('click', e => {
             e.stopPropagation();
-            openStand(s.id, false);
+            openStand(s.id);
         });
         g.addEventListener('keydown', e => {
             if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
                 e.stopPropagation();
-                openStand(s.id, false);
+                openStand(s.id, true);
             }
         });
-        markerGroups.push({ g, s, label });
+        markerGroups.push({ g, s, label, radius, description });
     }
     if (D.camp) {
         const s = D.camp,
@@ -389,7 +504,7 @@ function renderMarkers(values) {
             tabindex: 0,
             role: 'button',
             'aria-label': s.name
-        }, $('markerLayer'));
+        }, markerLayer);
         element('rect', {
             x: -11,
             y: -11,
@@ -427,7 +542,7 @@ function renderMarkers(values) {
         markerGroups.push({ g, s, label });
     }
     if (scoutPoint) {
-        const s = scoutPoint, g = element('g', { 'pointer-events': 'none' }, $('markerLayer'));
+        const s = scoutPoint, g = element('g', { 'pointer-events': 'none' }, markerLayer);
         element('circle', {
             r: 9, fill: '#fff', stroke: '#225b91', 'stroke-width': 2
         }, g);
@@ -502,6 +617,7 @@ function applyBasemap() {
     $('imageryLayer').style.opacity = kind === 'hybrid' ? '0.60' : '1';
     $('imageryCredit').hidden = !(show && imageryReady);
     $('imageryStatus').textContent = show ? (imageryReady ? '' : imageryLoading ? 'Loading Ontario aerial imagery…' : 'Aerial imagery unavailable; terrain shown.') : ' ';
+    updateView();
 }
 
 function loadImagery() {
@@ -546,7 +662,7 @@ $('basemapSelector').onchange = () => {
 
 // Stand details and map selection
 
-function openStand(id, move) {
+function openStand(id, focusMarker = false) {
     scoutPoint = null;
     campSelected = false;
     selected = id;
@@ -555,8 +671,11 @@ function openStand(id, move) {
     $('popup').hidden = false;
     render();
     requestAnimationFrame(() => {
-        if (selected === id)
-            center(byId.get(id));
+        if (selected !== id)
+            return;
+        center(byId.get(id));
+        if (focusMarker)
+            markerGroups.find(({ s }) => s.id === id)?.g.focus({ preventScroll: true });
     });
 }
 
@@ -845,7 +964,7 @@ $('popupTabs').addEventListener('click', e => {
 $('standList').addEventListener('click', e => {
     const b = e.target.closest('[data-stand]');
     if (b)
-        openStand(b.dataset.stand, true);
+        openStand(b.dataset.stand);
 });
 $('closePopup').onclick = closeStand;
 $('search').oninput = render;
@@ -857,7 +976,7 @@ $('labelsToggle').onchange = updateView;
 document.querySelectorAll('[data-layer]').forEach(c => c.onchange = () => $(c.dataset.layer).style.display = c.checked ? '' : 'none');
 $('zoomIn').onclick = () => zoom(.7);
 $('zoomOut').onclick = () => zoom(1.42);
-$('resetMap').onclick = resetView;
+$('resetMap').onclick = () => resetView(true);
 svg.addEventListener('wheel', e => {
     e.preventDefault();
     const r = svg.getBoundingClientRect();
@@ -1787,15 +1906,6 @@ drawStatic();
 resetView();
 render();
 new ResizeObserver(() => {
-    if ($('mapPage').hidden || !svg.clientWidth || !svg.clientHeight)
-        return;
-    const factor = view.w / fit.w, cx = view.x + view.w / 2, cy = view.y + view.h / 2;
-    resetView();
-    if (factor < .98 || factor > 1.02) {
-        view.w = fit.w * factor;
-        view.h = fit.h * factor;
-        view.x = cx - view.w / 2;
-        view.y = cy - view.h / 2;
+    if (!$('mapPage').hidden && resizeView())
         updateView();
-    }
 }).observe(svg);
