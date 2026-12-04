@@ -1372,9 +1372,9 @@ $('importFile').onchange = async (e) => {
 // Stand planner: terrain, access and wind
 /* Stand planner: all geographic computations run locally after authentication. */
 
-function buildTrailAccess(D, opt, shortestWalk = false) {
-    if (!D.camp || !D.scout?.fields || !D.trails?.length)
-        return { error: 'Camp, mapped trails, and terrain data are required to estimate access.' };
+function buildTrailAccess(D, opt, scout = false) {
+    if (!D.camp || !D.scout?.fields || (!scout && !D.trails?.length))
+        return { error: 'Camp and terrain data are required to estimate access.' };
     const { cols: C, rows: R, step: S, fields } = D.scout,
         N = C * R,
         dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
@@ -1403,7 +1403,8 @@ function buildTrailAccess(D, opt, shortestWalk = false) {
     },
         dry = i => i >= 0 && Number.isFinite(z[i]) && (land[i] === 1 || land[i] === 4),
         trail = new Uint8Array(N),
-        streams = new Uint8Array(N),
+        trailLinks = new Uint8Array(N),
+        blocked = new Uint8Array(N),
         samples = [],
         segments = [],
         buckets = new Map(),
@@ -1412,10 +1413,11 @@ function buildTrailAccess(D, opt, shortestWalk = false) {
         return [...path.matchAll(/([ML])\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)/g)].map(m => [m[1], +m[2], +m[3]]);
     }
     function raster(path, mask, isTrail) {
-        let p = null;
+        let p = null, previous = -1;
         for (let [cmd, x, y] of lines(path)) {
             if (cmd === 'M' || !p) {
                 p = [x, y];
+                previous = -1;
                 continue;
             }
             let [a, b] = p;
@@ -1435,17 +1437,89 @@ function buildTrailAccess(D, opt, shortestWalk = false) {
                 let xx = a + (x - a) * j / n, yy = b + (y - b) * j / n, i = cell(xx, yy);
                 if (i >= 0) {
                     mask[i] = 1;
-                    if (isTrail)
+                    if (isTrail) {
                         samples.push([xx, yy, i]);
+                        if (scout && previous >= 0 && previous !== i) {
+                            const dx = i % C - previous % C, dy = Math.floor(i / C) - Math.floor(previous / C);
+                            const forward = dirs.findIndex(([a, b]) => a === dx && b === dy);
+                            const reverse = dirs.findIndex(([a, b]) => a === -dx && b === -dy);
+                            if (forward >= 0) {
+                                trailLinks[previous] |= 1 << forward;
+                                trailLinks[i] |= 1 << reverse;
+                            }
+                        }
+                    }
                 }
+                previous = i;
             }
             p = [x, y];
         }
     }
-    for (const t of D.trails)
+    function blockWaterPath(path, polygon) {
+        const crossings = new Map();
+        let first, previous;
+        function addEdge(point) {
+            const [x1, y1] = previous, [x2, y2] = point;
+            const steps = Math.max(1, Math.ceil(Math.hypot(x2 - x1, y2 - y1) / Math.min(2, S / 4)));
+            for (let i = 0; i < steps; i++) {
+                const a = i / steps, b = (i + 1) / steps;
+                const xs = [x1 + (x2 - x1) * a, x1 + (x2 - x1) * b];
+                const ys = [y1 + (y2 - y1) * a, y1 + (y2 - y1) * b];
+                for (let row = Math.max(0, Math.floor(Math.min(...ys) / S)); row < R && row <= Math.floor(Math.max(...ys) / S); row++)
+                    for (let col = Math.max(0, Math.floor(Math.min(...xs) / S)); col < C && col <= Math.floor(Math.max(...xs) / S); col++)
+                        blocked[row * C + col] = 1;
+            }
+            if (polygon) {
+                const from = Math.max(0, Math.ceil(Math.min(y1, y2) / S - .5));
+                const to = Math.min(R, Math.ceil(Math.max(y1, y2) / S - .5));
+                for (let row = from; row < to; row++) {
+                    const x = x1 + (x2 - x1) * ((row + .5) * S - y1) / (y2 - y1);
+                    if (!crossings.has(row))
+                        crossings.set(row, []);
+                    crossings.get(row).push(x);
+                }
+            }
+        }
+        function closeRing() {
+            if (polygon && previous)
+                addEdge(first);
+            previous = null;
+        }
+        let command = 'M';
+        for (const token of path.matchAll(/([MLZ])|(-?\d+(?:\.\d+)?)[,\s]+(-?\d+(?:\.\d+)?)/gi)) {
+            if (token[1]) {
+                command = token[1].toUpperCase();
+                if (command === 'Z')
+                    closeRing();
+                continue;
+            }
+            const point = [+token[2], +token[3]];
+            if (command === 'M' || !previous) {
+                closeRing();
+                first = point;
+                command = 'L';
+            }
+            else
+                addEdge(point);
+            previous = point;
+        }
+        closeRing();
+        for (const [row, xs] of crossings) {
+            xs.sort((a, b) => a - b);
+            for (let i = 0; i + 1 < xs.length; i += 2)
+                for (let col = Math.max(0, Math.ceil(xs[i] / S - .5)); col < C && (col + .5) * S < xs[i + 1]; col++)
+                    blocked[row * C + col] = 1;
+        }
+    }
+    for (const t of D.trails ?? [])
         raster(t.path, trail, true);
-    for (const p of D.water.watercourses)
-        raster(p, streams, false);
+    for (const p of D.water?.watercourses ?? [])
+        if (scout) blockWaterPath(p, false);
+        else raster(p, blocked, false);
+    if (scout)
+        for (const p of [...(D.water?.waterbodies ?? []), ...(D.water?.wetlands ?? [])])
+            blockWaterPath(p, true);
+
     function trailDistance(x, y, limit) {
         let best = Infinity;
         for (let a = Math.floor((x - limit) / B); a <= Math.floor((x + limit) / B); a++)
@@ -1459,7 +1533,8 @@ function buildTrailAccess(D, opt, shortestWalk = false) {
         return best;
     }
     // A conservative screen: no mapped wetlands, open water or watercourse cells.
-    const safe = i => dry(i) && !streams[i];
+    const safe = i => dry(i) && !blocked[i];
+    const onTrail = (i, j, direction) => scout ? Boolean(trailLinks[i] & (1 << direction)) : Boolean(trail[j]);
     let origin = -1, originDist = Infinity;
     for (const [x, y, i] of samples) {
         let d = Math.hypot(x - D.camp.x, y - D.camp.y);
@@ -1468,18 +1543,24 @@ function buildTrailAccess(D, opt, shortestWalk = false) {
             originDist = d;
         }
     }
-    if (origin < 0 || originDist > 50)
+    if (originDist > 50)
+        origin = -1;
+    if (origin < 0 && !scout)
         return { error: 'No dry, mapped trail within 50 m of BDHC. Verify the camp access trail before routing.' };
     class Heap {
-        constructor() {
+        constructor(preferShorter) {
             this.a = [];
+            this.preferShorter = preferShorter;
+        }
+        before(a, b) {
+            return a[0] < b[0] || (this.preferShorter && a[0] === b[0] && a[2] < b[2]);
         }
         push(v) {
             let a = this.a, i = a.length;
             a.push(v);
             while (i) {
                 let p = (i - 1) >> 1;
-                if (a[p][0] <= v[0])
+                if (!this.before(v, a[p]))
                     break;
                 a[i] = a[p];
                 i = p;
@@ -1492,9 +1573,9 @@ function buildTrailAccess(D, opt, shortestWalk = false) {
                 let i = 0;
                 while (2 * i + 1 < a.length) {
                     let j = 2 * i + 1;
-                    if (j + 1 < a.length && a[j + 1][0] < a[j][0])
+                    if (j + 1 < a.length && this.before(a[j + 1], a[j]))
                         j++;
-                    if (a[j][0] >= v[0])
+                    if (!this.before(a[j], v))
                         break;
                     a[i] = a[j];
                     i = j;
@@ -1504,45 +1585,50 @@ function buildTrailAccess(D, opt, shortestWalk = false) {
             return top;
         }
     }
-    function search(seeds, atv, maxGrade, maxDist, trailPoints = null) {
+    function search(seeds, { atv = false, maxGrade, maxDist = Infinity, trailPoints, shortest = false, proposed = false }) {
         let dist = new Float64Array(N).fill(Infinity),
             length = new Float64Array(N).fill(Infinity),
             peak = new Float32Array(N),
             prev = new Int32Array(N).fill(-1),
             root = new Int32Array(N).fill(-1),
-            h = new Heap();
+            h = new Heap(proposed);
         for (const i of seeds) {
             const start = trailPoints?.get(i)?.distance ?? 0;
             dist[i] = start;
             length[i] = start;
             root[i] = i;
-            h.push([start, i]);
+            h.push([start, i, start]);
         }
         while (h.a.length) {
-            let [cost, i] = h.pop();
-            if (cost !== dist[i])
+            let [cost, i, traveled] = h.pop();
+            if (cost !== dist[i] || traveled !== length[i])
                 continue;
             let x = i % C, y = Math.floor(i / C);
-            for (let [dx, dy] of dirs) {
+            for (let direction = 0; direction < dirs.length; direction++) {
+                const [dx, dy] = dirs[direction];
                 let a = x + dx, b = y + dy;
                 if (a < 0 || a >= C || b < 0 || b >= R)
                     continue;
                 let j = b * C + a;
-                if (!safe(j) || (atv && !trail[j]) || (!atv && inside[j] !== 1))
+                const existing = atv && onTrail(i, j, direction);
+                const needsParcel = !atv || (proposed && !existing);
+                if (!safe(j) || (atv && !proposed && !existing) || (needsParcel && (inside[i] !== 1 || inside[j] !== 1)))
                     continue;
-                if (dx && dy && (!safe(y * C + a) || !safe(b * C + x) || (!atv && (inside[y * C + a] !== 1 || inside[b * C + x] !== 1))))
+                if (dx && dy && (!safe(y * C + a) || !safe(b * C + x) || (needsParcel && (inside[y * C + a] !== 1 || inside[b * C + x] !== 1))))
                     continue;
-                let d = S * Math.hypot(dx, dy), grade = Math.abs(z[i] - z[j]) / d * 100;
-                if (grade > maxGrade || length[i] + d > maxDist)
+                const d = S * Math.hypot(dx, dy), grade = Math.abs(z[i] - z[j]) / d * 100;
+                const nextLength = traveled + d;
+                if (grade > maxGrade || nextLength > maxDist)
                     continue;
-                let next = cost + (trailPoints ? d : d * (1 + 2 * (grade / maxGrade) ** 2));
-                if (next < dist[j]) {
+                const stepCost = proposed ? (existing ? 0 : d) : shortest ? d : d * (1 + 2 * (grade / maxGrade) ** 2);
+                const next = cost + stepCost;
+                if (next < dist[j] || (proposed && next === dist[j] && nextLength < length[j])) {
                     dist[j] = next;
-                    length[j] = length[i] + d;
+                    length[j] = nextLength;
                     peak[j] = Math.max(peak[i], grade);
                     prev[j] = i;
                     root[j] = root[i];
-                    h.push([next, j]);
+                    h.push([next, j, nextLength]);
                 }
             }
         }
@@ -1550,14 +1636,14 @@ function buildTrailAccess(D, opt, shortestWalk = false) {
             dist, length, peak, prev, root
         };
     }
-    const atv = search([origin], true, opt.atvGrade, Infinity), parking = [];
+    const atv = search(origin < 0 ? [] : [origin], { atv: true, maxGrade: opt.atvGrade }), parking = [];
     for (let i = 0; i < N; i++)
         if (trail[i] && inside[i] === 1 && safe(i) && Number.isFinite(atv.dist[i]))
             parking.push(i);
-    if (!parking.length)
+    if (!parking.length && !scout)
         return { error: 'No eligible parking cells connected to camp. Review mapped trails and crossings.' };
     // Scout routes use walking distance as the cost and retain the trail sample for parking.
-    const trailPoints = shortestWalk ? new Map() : null;
+    const trailPoints = scout ? new Map() : null;
     if (trailPoints) {
         for (const [x, y, i] of samples) {
             if (inside[i] !== 1 || !Number.isFinite(atv.dist[i]))
@@ -1567,20 +1653,64 @@ function buildTrailAccess(D, opt, shortestWalk = false) {
                 trailPoints.set(i, { point: [x, y], distance });
         }
     }
-    const walk = search(parking, false, opt.walkGrade, opt.maxWalk, trailPoints);
-    function route(i, prev) {
-        const points = [];
+    const walk = search(parking, { maxGrade: opt.walkGrade, maxDist: opt.maxWalk, trailPoints, shortest: scout });
+    function routeCells(i, prev) {
+        const cells = [];
         while (i >= 0) {
-            points.push(xy(i));
+            cells.push(i);
             i = prev[i];
         }
-        return points;
+        return cells;
     }
-    return { atv, walk, originDist, parking, trailPoints, cell, xy, safe, inside, trailDistance, decode, route };
+    const route = (i, prev) => routeCells(i, prev).map(xy);
+    let proposedATV;
+    function propose(i, endpointDistance, destination) {
+        const camp = cell(D.camp.x, D.camp.y);
+        // When a connector is needed, search from camp itself if its cell can be routed.
+        const start = safe(camp) && inside[camp] === 1 ? camp : origin;
+        if (start < 0 || endpointDistance > opt.maxWalk)
+            return null;
+
+        proposedATV ??= search([start], { atv: true, maxGrade: opt.atvGrade, proposed: true });
+        const foot = search([i], { maxGrade: opt.walkGrade, maxDist: opt.maxWalk - endpointDistance, shortest: true });
+        let park = -1, bestNew = Infinity, bestTotal = Infinity;
+        for (let j = 0; j < N; j++) {
+            const newLength = proposedATV.dist[j], total = proposedATV.length[j] + foot.length[j];
+            if (Number.isFinite(total) && (newLength < bestNew || (newLength === bestNew && total < bestTotal))) {
+                park = j;
+                bestNew = newLength;
+                bestTotal = total;
+            }
+        }
+        if (park < 0)
+            return null;
+
+        const atvCells = routeCells(park, proposedATV.prev).reverse(), atvSegments = [];
+        for (let j = 1; j < atvCells.length; j++) {
+            const a = atvCells[j - 1], b = atvCells[j];
+            const dx = b % C - a % C, dy = Math.floor(b / C) - Math.floor(a / C);
+            const direction = dirs.findIndex(([x, y]) => x === dx && y === dy);
+            const proposed = !onTrail(a, b, direction);
+            const tail = atvSegments.at(-1);
+            if (tail?.proposed === proposed)
+                tail.points.push(xy(b));
+            else
+                atvSegments.push({ proposed, points: [xy(a), xy(b)] });
+        }
+        const walkRoute = route(park, foot.prev);
+        if (endpointDistance)
+            walkRoute.push(destination);
+        return {
+            atvSegments, walkRoute, newTrailLength: bestNew, atvLength: proposedATV.length[park],
+            walkLength: foot.length[park] + endpointDistance, atvPeak: proposedATV.peak[park], walkPeak: foot.peak[park]
+        };
+    }
+    return { atv, walk, originDist, parking, trailPoints, cell, xy, safe, inside, trailDistance, decode, route, propose };
 }
 
+const scoutATVMaxAngle = 15;
 const scoutAccessDefaults = {
-    atvGrade: +$('planATV').defaultValue,
+    atvGrade: 100 * Math.tan(scoutATVMaxAngle * Math.PI / 180),
     walkGrade: +$('planWalkGrade').defaultValue,
     maxWalk: +$('planMaxWalk').defaultValue
 };
@@ -1602,14 +1732,16 @@ function scoutAccessAt(x, y) {
 }
 
 function routeToScoutPoint(access, maxWalk, x, y) {
-    const { atv, walk, trailPoints, cell, xy, safe, inside, route } = access;
+    const { atv, walk, trailPoints, cell, xy, safe, inside, route, propose } = access;
     const i = cell(x, y);
     if (!safe(i) || inside[i] !== 1)
         return { error: 'This point is outside mapped dry land on the property.' };
     const [cx, cy] = xy(i), endpointDistance = Math.hypot(x - cx, y - cy);
     const park = walk.root[i];
     if (park < 0 || walk.length[i] + endpointDistance > maxWalk)
-        return { error: `No mapped route from camp fits the ${maxWalk} m walking limit and grade limits.` };
+        return propose(i, endpointDistance, [x, y]) ?? {
+            error: `No route found in the mapped terrain, even with new trail. Limits: ${maxWalk} m on foot, ${scoutATVMaxAngle}° ATV incline, and no water crossings.`
+        };
 
     const atvRoute = route(park, atv.prev).reverse(), walkRoute = route(i, walk.prev).reverse();
     const { point, distance } = trailPoints.get(park);
@@ -1620,7 +1752,8 @@ function routeToScoutPoint(access, maxWalk, x, y) {
     if (endpointDistance)
         walkRoute.push([x, y]);
     return {
-        atvRoute, walkRoute, atvLength: atv.length[park] + distance,
+        atvSegments: [{ proposed: false, points: atvRoute }], walkRoute, newTrailLength: 0,
+        atvLength: atv.length[park] + distance,
         walkLength: walk.length[i] + endpointDistance, atvPeak: atv.peak[park], walkPeak: walk.peak[i]
     };
 }
@@ -1826,7 +1959,10 @@ function drawPlan() {
     planMarkers = [];
     const chosen = access || planResults[planSelected];
     if (chosen?.walkRoute) {
-        for (const [route, color, dash] of [[chosen.atvRoute, '#6c3cc2', ''], [chosen.walkRoute, '#e67e22', '6 5']])
+        const atvSegments = chosen.atvSegments ?? [{ proposed: false, points: chosen.atvRoute }];
+        const paths = atvSegments.map(({ points, proposed }) => [points, proposed ? '#008477' : '#6c3cc2', '']);
+        paths.push([chosen.walkRoute, '#e67e22', '6 5']);
+        for (const [route, color, dash] of paths)
             element('path', {
                 d: pathForRoute(route),
                 fill: 'none',
@@ -1914,7 +2050,8 @@ function selectPlan(i) {
 function scoutAccessDetails(access) {
     if (access.error)
         return `<div class="notice">${esc(access.error)}</div><div class="subhead">Habitat overview</div>`;
-    return `<p class="hint">Purple: ATV from the mapped camp trail. Dashed orange: walk from parking (P).</p><div class="statgrid">${stat('Walking distance', Math.round(access.walkLength) + ' m', `${scoutAccessDefaults.maxWalk} m limit · ${access.walkPeak.toFixed(1)}% peak grade`)}${stat('ATV trail distance', Math.round(access.atvLength) + ' m', `${access.atvPeak.toFixed(1)}% peak grade`)}</div><p class="hint">Estimated from mapped trails and terrain. Check access and trail conditions on the ground.</p><div class="subhead">Habitat overview</div>`;
+    const peakAngle = Math.atan(access.atvPeak / 100) * 180 / Math.PI;
+    return `<p class="hint">Purple: existing ATV trail. ${access.newTrailLength ? 'Teal: proposed ATV trail. ' : ''}Dashed orange: walking path. P: parking.</p><div class="statgrid">${stat('Walking distance', Math.round(access.walkLength) + ' m', `${scoutAccessDefaults.maxWalk} m limit · ${access.walkPeak.toFixed(1)}% peak grade`)}${stat('ATV route distance', Math.round(access.atvLength) + ' m', `${peakAngle.toFixed(1)}° peak incline · ${scoutATVMaxAngle}° limit`)}${stat('Proposed new ATV trail', Math.round(access.newTrailLength) + ' m')}</div><p class="hint">Estimated from mapped terrain and waterways. Verify trail conditions and proposed clearing on the ground.</p><div class="subhead">Habitat overview</div>`;
 }
 
 function plannerDetails(p, i) {
