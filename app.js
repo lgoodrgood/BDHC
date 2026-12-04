@@ -139,6 +139,7 @@ function aggregate(rows) {
     };
 }
 const modelKey = () => mode === 'legacy' ? 'v3' : 'v4';
+const peninsulaStandId = 's18';
 
 function calc(sp) {
     const pool = aggregate(logs.filter(r => r.species === sp && r.stand !== tower?.id));
@@ -147,7 +148,8 @@ function calc(sp) {
         harvestPrior = pool.n ? pool.successful / pool.n : null;
     let values = D.stands.map(s => {
         const a = aggregate(logs.filter(r => r.species === sp && r.stand === s.id)),
-            base = s[sp + '_' + modelKey()],
+            habitat = standHabitat(s, sp, modelKey()),
+            base = habitat.score,
             expected = a.n ? (a.successful + 5 * harvestPrior) / (a.n + 5) : null,
             expectedEncounter = a.encounterN ? (a.hits + 5 * prior) / (a.encounterN + 5) : null,
             adjust = expectedEncounter == null ? 0 : 30 * (expectedEncounter - prior),
@@ -156,6 +158,7 @@ function calc(sp) {
             s,
             a,
             base,
+            habitatEstimate: habitat.estimate,
             expected,
             expectedEncounter,
             observedEncounter: a.encounterN ? a.hits / a.encounterN : null,
@@ -453,7 +456,7 @@ function renderMarkers(values) {
         const s = v.s,
             abbr = acronyms.get(s.id),
             radius = Math.max(16, 6 + abbr.length * 4),
-            description = `${s.name}, ${v.rank ? 'rank ' + v.rank : 'unranked'}`,
+            description = `${s.name}, ${v.rank ? 'rank ' + v.rank : 'unranked'}${v.habitatEstimate ? ', estimated habitat' : ''}`,
             g = element('g', {
             class: `standmarker${selected === s.id ? ' selected' : ''}`,
             tabindex: 0,
@@ -661,7 +664,7 @@ function render() {
     $('heatLink').href = cloud.assets[species === 'deer' ? 'deer_rut.png' : 'black_bear_fall.png'];
     document.querySelectorAll('[data-species]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.species === species)));
     const q = $('search').value.trim().toLowerCase(), list = $('standList');
-    list.innerHTML = values.filter(v => v.s.name.toLowerCase().includes(q)).map(v => `<button class="standrow ${selected === v.s.id ? 'selected' : ''}" data-stand="${v.s.id}"><span class="rank" style="--rank-color:${color(v)}">${v.rank ?? '—'}</span><span class="name">${esc(v.s.name)}<small>${v.a.n} sit${v.a.n !== 1 ? 's' : ''} · ${v.a.seen} seen · ${v.a.total} harvested</small></span><span class="score">${v.base == null ? '—' : (mode !== 'adaptive' ? v.base * 100 : v.index).toFixed(1)}</span></button>`).join('') || '<div class="empty">No matching stands.</div>';
+    list.innerHTML = values.filter(v => v.s.name.toLowerCase().includes(q)).map(v => `<button class="standrow ${selected === v.s.id ? 'selected' : ''}" data-stand="${v.s.id}"><span class="rank" style="--rank-color:${color(v)}">${v.rank ?? '—'}</span><span class="name">${esc(v.s.name)}<small>${v.habitatEstimate ? 'Estimated habitat · ' : ''}${v.a.n} sit${v.a.n !== 1 ? 's' : ''} · ${v.a.seen} seen · ${v.a.total} harvested</small></span><span class="score">${v.base == null ? '—' : (mode !== 'adaptive' ? v.base * 100 : v.index).toFixed(1)}</span></button>`).join('') || '<div class="empty">No matching stands.</div>';
     drawPlan();
     renderMarkers(values);
     if (selected)
@@ -756,11 +759,17 @@ $('popBody').addEventListener('click', async (e) => {
 function renderPopup(v, pool) {
     const s = v.s, a = v.a, baseRank = s[species + '_' + modelKey() + '_rank'];
     $('popName').textContent = s.name;
-    $('popLocation').textContent = `${s.latitude.toFixed(6)}, ${s.longitude.toFixed(6)} · ${baseRank ? modelKey().toUpperCase() + ' habitat rank #' + baseRank : 'Insufficient model coverage'}`;
+    const model = modelKey().toUpperCase(), estimate = v.habitatEstimate;
+    const habitatLabel = estimate ? `${model} habitat estimate`
+        : baseRank ? `${model} habitat rank #${baseRank}` : 'Insufficient model coverage';
+    $('popLocation').textContent = `${s.latitude.toFixed(6)}, ${s.longitude.toFixed(6)} · ${habitatLabel}`;
     const factors = [['Terrain & water', s[species + '_v2_recomputed']], ['Mast potential', s.mast_proxy], ['Protective cover', s.cover_proxy], ['Forest transition / browse', species === 'deer' ? s.edge_proxy : Math.max(s.edge_proxy ?? 0, s.browse_proxy ?? 0)]];
-    let notice = s[species + '_' + modelKey()] == null ? 'Insufficient eligible terrain coverage; no habitat rank. Logs are still supported.' : s.inside_parcel_fraction === 0 ? 'This stand is outside the mapped property outline.' : null;
+    const notice = estimate
+        ? `The original 75 m stand model had insufficient coverage. This estimated rank uses ${estimate.count} dry-land ${model} habitat grid ${estimate.count === 1 ? 'cell' : 'cells'} within ${estimate.distance} m of the stand.`
+        : v.base == null ? 'Insufficient eligible terrain coverage; no habitat rank. Logs are still supported.'
+        : s.inside_parcel_fraction === 0 ? 'This stand is outside the mapped property outline.' : null;
     const displayed = mode !== 'adaptive' ? v.base == null ? '—' : (v.base * 100).toFixed(1) : v.index == null ? '—' : v.index.toFixed(1);
-    $('popBody').innerHTML = `${notice ? `<div class="notice">${esc(notice)}</div>` : ''}<div class="statgrid">${stat('Current rank', v.rank == null ? '—' : `#${v.rank}`, mode === 'legacy' ? 'Original V3' : mode === 'habitat' ? 'V4 habitat' : 'V4 + history')}${stat('Current index', displayed, 'Relative score / 100')}${stat('Estimated encounter rate', pct(v.expectedEncounter), a.encounterN ? 'Smoothed estimate' : 'No known encounter results')}${stat('Observed encounter rate', pct(v.observedEncounter), a.encounterN ? `${a.hits} of ${a.encounterN} known-result sits` : 'No known encounter results')}${stat('Expected harvest success', pct(v.expected), a.n ? 'Smoothed estimate' : 'No stand effort logged')}${stat('Observed harvest success', pct(v.observed), a.n ? `${a.successful} of ${a.n} sits` : 'No hunts logged')}</div><div class="subhead">Hunting history · all years</div><div class="statgrid">${stat('Hunts logged', a.n)}${stat('Animals seen (recorded counts)', a.seen, a.knownSeen ? `${a.knownSeen} sits with known counts` : 'No counts recorded')}${stat('Animals harvested', a.total, a.historic ? `${a.historic} with unknown effort` : '')}${stat('Sightings / recorded sit', a.knownSeen ? (a.seen / a.knownSeen).toFixed(2) : '—', a.knownSeen ? `${a.knownSeen} sits with known counts` : 'No counts recorded')}</div><p class="hint">Sightings count even when no shot is taken. Enter zero only if you saw none; leave unknown counts blank. Harvest-only records affect rank slightly but not rates.</p>${standRecords(s)}<div class="subhead">Habitat model comparison</div><div class="statgrid">${stat('V4 habitat index', num(s[species + '_v4']), s[species + '_v4_rank'] ? `Rank #${s[species + '_v4_rank']}` : 'Not scored')}${stat('Original V3 index', num(s[species + '_v3']), s[species + '_v3_rank'] ? `Rank #${s[species + '_v3_rank']}` : 'Not scored')}${stat('Updated terrain proxy', num(s[species + '_terrain_v4']))}${stat('Updated forest structure proxy', num(s.structure_v4))}</div><div class="subhead">Original V3 factors</div>${factors.map(([n, f]) => feature(n, f == null ? null : f * 100)).join('')}${feature('American beech', s.beech_pct)}${feature('Red oak', s.oak_pct)}${feature('Conifer composition', s.conifer_pct)}${feature('Canopy closure', s.canopy_pct)}<p class="hint">2009 forest inventory · 75 m radius · ${pct(s.eligible_75m_fraction)} eligible dry-land coverage. Habitat indices are not probabilities. ${mode === 'adaptive' && a.encounterN ? `Rank adjustment: ${v.adjust >= 0 ? '+' : ''}${v.adjust.toFixed(1)} points from encounter results. ` : ''}${mode === 'adaptive' && v.bonus ? `Historical bonus: +${v.bonus} points.` : ''}</p>${forestMetrics(s.forest_update)}${regionalMetrics(species)}`;
+    $('popBody').innerHTML = `${notice ? `<div class="notice">${esc(notice)}</div>` : ''}<div class="statgrid">${stat('Current rank', v.rank == null ? '—' : `#${v.rank}`, mode === 'legacy' ? 'Original V3' : mode === 'habitat' ? 'V4 habitat' : 'V4 + history')}${stat('Current index', displayed, estimate ? 'Estimated relative score / 100' : 'Relative score / 100')}${stat('Estimated encounter rate', pct(v.expectedEncounter), a.encounterN ? 'Smoothed estimate' : 'No known encounter results')}${stat('Observed encounter rate', pct(v.observedEncounter), a.encounterN ? `${a.hits} of ${a.encounterN} known-result sits` : 'No known encounter results')}${stat('Expected harvest success', pct(v.expected), a.n ? 'Smoothed estimate' : 'No stand effort logged')}${stat('Observed harvest success', pct(v.observed), a.n ? `${a.successful} of ${a.n} sits` : 'No hunts logged')}</div><div class="subhead">Hunting history · all years</div><div class="statgrid">${stat('Hunts logged', a.n)}${stat('Animals seen (recorded counts)', a.seen, a.knownSeen ? `${a.knownSeen} sits with known counts` : 'No counts recorded')}${stat('Animals harvested', a.total, a.historic ? `${a.historic} with unknown effort` : '')}${stat('Sightings / recorded sit', a.knownSeen ? (a.seen / a.knownSeen).toFixed(2) : '—', a.knownSeen ? `${a.knownSeen} sits with known counts` : 'No counts recorded')}</div><p class="hint">Sightings count even when no shot is taken. Enter zero only if you saw none; leave unknown counts blank. Harvest-only records affect rank slightly but not rates.</p>${standRecords(s)}<div class="subhead">Habitat model comparison</div><div class="statgrid">${stat('V4 habitat index', num(s[species + '_v4']), s[species + '_v4_rank'] ? `Rank #${s[species + '_v4_rank']}` : 'Not scored')}${stat('Original V3 index', num(s[species + '_v3']), s[species + '_v3_rank'] ? `Rank #${s[species + '_v3_rank']}` : 'Not scored')}${estimate ? stat(`Estimated ${model} habitat index`, (v.base * 100).toFixed(1), 'Nearby dry-land grid') : ''}${stat('Updated terrain proxy', num(s[species + '_terrain_v4']))}${stat('Updated forest structure proxy', num(s.structure_v4))}</div><div class="subhead">Original V3 factors</div>${factors.map(([n, f]) => feature(n, f == null ? null : f * 100)).join('')}${feature('American beech', s.beech_pct)}${feature('Red oak', s.oak_pct)}${feature('Conifer composition', s.conifer_pct)}${feature('Canopy closure', s.canopy_pct)}<p class="hint">2009 forest inventory · 75 m radius · ${pct(s.eligible_75m_fraction)} eligible dry-land coverage. Habitat indices are not probabilities. ${mode === 'adaptive' && a.encounterN ? `Rank adjustment: ${v.adjust >= 0 ? '+' : ''}${v.adjust.toFixed(1)} points from encounter results. ` : ''}${mode === 'adaptive' && v.bonus ? `Historical bonus: +${v.bonus} points.` : ''}</p>${forestMetrics(s.forest_update)}${regionalMetrics(species)}`;
     sectionizePanel('Stand overview');
     const editButton = cloud.role === 'admin' && standNamesAvailable
         ? '<button type="button" id="renameStand">Edit stand name</button>' : '';
@@ -833,6 +842,82 @@ function gridValue(name, x, y) {
     }
     const q = scoutFields[name].getInt16(2 * (r * grid.cols + c), true);
     return q === -32768 ? null : q / f.scale;
+}
+
+// Peninsula's fixed waypoint can lose its stand score where the 75 m buffer overlaps the lake.
+const peninsulaEstimates = new Map();
+
+function standHabitat(stand, sp, model) {
+    const original = stand[sp + '_' + model];
+    if (Number.isFinite(original) || stand.id !== peninsulaStandId)
+        return { score: original ?? null, estimate: null };
+    const field = model === 'v4' ? sp + '_v4' : sp;
+    if (!peninsulaEstimates.has(field))
+        peninsulaEstimates.set(field, estimateLocalHabitat(stand, field));
+    const estimate = peninsulaEstimates.get(field);
+    return { score: estimate?.score ?? null, estimate };
+}
+
+function estimateLocalHabitat(stand, field) {
+    const grid = D.scout;
+    if (!grid?.fields[field])
+        return null;
+
+    const { step, cols, rows } = grid, maxSnap = 35, maxDistance = 500;
+    const west = Math.max(0, Math.floor((stand.x - maxSnap) / step));
+    const east = Math.min(cols - 1, Math.floor((stand.x + maxSnap) / step));
+    const north = Math.max(0, Math.floor((stand.y - maxSnap) / step));
+    const south = Math.min(rows - 1, Math.floor((stand.y + maxSnap) / step));
+    const point = (col, row) => [(col + .5) * step, (row + .5) * step];
+    const dry = (x, y) => [1, 4].includes(gridValue('land', x, y));
+    const distanceToStand = (x, y) => Math.hypot(x - stand.x, y - stand.y);
+
+    let seed = null, seedDistance = Infinity;
+    for (let row = north; row <= south; row++) {
+        for (let col = west; col <= east; col++) {
+            const [x, y] = point(col, row), distance = distanceToStand(x, y);
+            if (distance <= maxSnap && distance < seedDistance && dry(x, y)) {
+                seed = [col, row];
+                seedDistance = distance;
+            }
+        }
+    }
+    if (!seed)
+        return null;
+
+    const queue = [seed], visited = new Set([seed[1] * cols + seed[0]]), samples = [];
+    const neighbors = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+    for (let i = 0; i < queue.length; i++) {
+        const [col, row] = queue[i], [x, y] = point(col, row);
+        const distance = distanceToStand(x, y), score = gridValue(field, x, y);
+        if (score != null && score >= 0 && score <= 1 && gridValue('coverage', x, y) > 0) {
+            if (col === Math.floor(stand.x / step) && row === Math.floor(stand.y / step))
+                return { score, count: 1, distance: Math.ceil(distance) };
+            samples.push({ score, distance });
+        }
+
+        // Stay on the same connected dry land rather than sampling a nearby shore across water.
+        for (const [dx, dy] of neighbors) {
+            const c = col + dx, r = row + dy, id = r * cols + c;
+            if (c < 0 || c >= cols || r < 0 || r >= rows || visited.has(id))
+                continue;
+            visited.add(id);
+            const [nx, ny] = point(c, r);
+            if (distanceToStand(nx, ny) <= maxDistance && dry(nx, ny))
+                queue.push([c, r]);
+        }
+    }
+    if (!samples.length)
+        return null;
+    samples.sort((a, b) => a.distance - b.distance);
+    const nearby = samples.filter(sample => sample.distance <= samples[0].distance + 2 * step).slice(0, 4);
+    let total = 0, weights = 0;
+    for (const sample of nearby) {
+        const weight = 1 / Math.max(step, sample.distance);
+        total += sample.score * weight;
+        weights += weight;
+    }
+    return { score: total / weights, count: nearby.length, distance: Math.ceil(nearby.at(-1).distance) };
 }
 
 const mapReferences = [
@@ -936,7 +1021,7 @@ function renderScout() {
         return;
     }
     const score = land === 2 || land === 3 || !elev && elev !== 0 || land === 0 ? null : g(mode === 'legacy' ? species : species + '_v4'),
-        standScores = D.stands.map(s => s[species + '_' + modelKey()]).filter(v => v != null),
+        standScores = D.stands.map(s => standHabitat(s, species, modelKey()).score).filter(v => v != null),
         higher = score == null ? null : standScores.filter(v => v > score).length,
         median = [...standScores].sort((a, b) => a - b)[Math.floor(standScores.length / 2)],
         upper = [...standScores].sort((a, b) => a - b)[Math.floor(standScores.length * .75)];

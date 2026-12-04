@@ -50,7 +50,7 @@
    const map=JSON.parse(await mapBlob.text());if(!Array.isArray(map.stands)||![20,21].includes(map.stands.length))throw Error('Unexpected map data.');if(map.modelVersion!==4||!map.propertyBoundary?.path)throw Error('V4 private map data required. Replace map-data.json in private storage.');
    window.EAGLE_DATA=map;window.ATLAS_CLOUD={user,role:member.role,names,assets,initialLogs,initialStandNames,list,listStandNames,writeStandName,write,remove,importNew};
    $('accountLabel').textContent=`${member.display_name} · ${member.role}`;$('authGate').hidden=true;$('atlas').hidden=false;
-   await new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='app.js?v=shift-zoom-1';s.onload=resolve;s.onerror=()=>reject(Error('Could not load atlas application'));document.body.append(s)});active=true;
+   await new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='app.js?v=peninsula-rank-1';s.onload=resolve;s.onerror=()=>reject(Error('Could not load atlas application'));document.body.append(s)});active=true;
    window.addEventListener('focus',()=>window.atlasRefresh?.());
   }catch(e){urls.forEach(URL.revokeObjectURL);urls=[];gate('Atlas unavailable',e.message+' Check database setup, private files and membership.','wait')}finally{loading=false}
  }
