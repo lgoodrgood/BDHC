@@ -574,7 +574,7 @@ function render() {
     $('heatLink').href = cloud.assets[species === 'deer' ? 'deer_rut.png' : 'black_bear_fall.png'];
     document.querySelectorAll('[data-species]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.species === species)));
     const q = $('search').value.trim().toLowerCase(), list = $('standList');
-    list.innerHTML = values.filter(v => v.s.name.toLowerCase().includes(q)).map(v => `<button class="standrow ${selected === v.s.id ? 'selected' : ''}" data-stand="${v.s.id}"><span class="rank" style="color:${color(v)}">${v.rank ?? '—'}</span><span class="name">${esc(v.s.name)}<small>${v.a.n} sit${v.a.n !== 1 ? 's' : ''} · ${v.a.seen} seen · ${v.a.total} harvested</small></span><span class="score">${v.base == null ? '—' : (mode !== 'adaptive' ? v.base * 100 : v.index).toFixed(1)}</span></button>`).join('') || '<div class="empty">No matching stands.</div>';
+    list.innerHTML = values.filter(v => v.s.name.toLowerCase().includes(q)).map(v => `<button class="standrow ${selected === v.s.id ? 'selected' : ''}" data-stand="${v.s.id}"><span class="rank" style="--rank-color:${color(v)}">${v.rank ?? '—'}</span><span class="name">${esc(v.s.name)}<small>${v.a.n} sit${v.a.n !== 1 ? 's' : ''} · ${v.a.seen} seen · ${v.a.total} harvested</small></span><span class="score">${v.base == null ? '—' : (mode !== 'adaptive' ? v.base * 100 : v.index).toFixed(1)}</span></button>`).join('') || '<div class="empty">No matching stands.</div>';
     renderMarkers(values);
     if (selected)
         renderPopup(values.find(v => v.s.id === selected), pool);
